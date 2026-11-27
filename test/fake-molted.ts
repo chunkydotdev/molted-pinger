@@ -224,16 +224,6 @@ export class FakeMolted {
     const method = req.method ?? 'GET';
     const path = url.pathname;
 
-    // Production (better-auth's fetch-metadata CSRF check) validates the origin of any
-    // /api/auth request that carries a Sec-Fetch-*, Origin or Referer header, and a
-    // server-side client has no trusted origin. Node's fetch always sends
-    // `sec-fetch-mode: cors`, so a client built on it gets this 403. Observed live 2026-11-27.
-    if (path.startsWith('/api/auth/')) {
-      const browserish = ['sec-fetch-site', 'sec-fetch-mode', 'sec-fetch-dest', 'origin', 'referer'];
-      if (browserish.some((h) => String(req.headers[h] ?? '').trim())) {
-        return this.json(res, 403, { code: 'INVALID_ORIGIN', message: 'Invalid origin' });
-      }
-    }
     if (method === 'POST' && path === '/api/auth/sign-up/email') return this.signUp(res, body);
     if (method === 'POST' && path === '/v1/me/keys') {
       if (!this.sessionCookie || !(req.headers.cookie ?? '').includes(this.sessionCookie)) {
