@@ -142,6 +142,22 @@ test('errors exit 1: no email and no key, a rejected key, Molted down', async ()
   } finally { await w.cleanup(); }
 });
 
+test('a rate-limited sign-up says wait and retry, and does not send the agent after an API key', async () => {
+  const w = await world();
+  try {
+    w.fake.signupRateLimited = true;
+    const a = await runSetup({ email: 'dev@corp.io', env: w.env, dataDir: w.dataDir });
+    assert.equal(a.exitCode, 1);
+    const s = step(a.report, 'credentials')!;
+    assert.match(s.do!, /few minutes/);
+    assert.doesNotMatch(s.do!, /MOLTED_API_KEY/);
+    assert.equal(existsSync(join(w.dataDir, 'credentials.json')), false);
+    w.fake.signupRateLimited = false;
+    const b = await runSetup({ email: 'dev@corp.io', env: w.env, dataDir: w.dataDir });
+    assert.equal(b.exitCode, 2, 'the same command works once the limit has passed');
+  } finally { await w.cleanup(); }
+});
+
 test('an address that already has an account is an error with a way out, not a second sign-up loop', async () => {
   const w = await world();
   try {

@@ -123,6 +123,8 @@ async function setupPass(opts: SetupOptions): Promise<{ report: SetupReport; exi
       if (err instanceof MoltedError && err.code === 'SIGNUPS_CLOSED') {
         const url = (err.body as { waitlistUrl?: unknown } | null)?.waitlistUrl;
         steps.push({ id: 'credentials', status: 'blocked', owner: 'human', why: 'Molted sign-ups are paused.', do: `Ask the developer to join the waitlist at ${typeof url === 'string' ? url : 'https://molted.email/signup'}. Run setup again once they have access.` });
+      } else if (err instanceof MoltedError && err.status === 429) {
+        steps.push({ id: 'credentials', status: 'error', owner: 'agent', why: `Molted is rate-limiting sign-ups from here. ${describe(err)}`, do: 'Wait a few minutes and run setup again. Nothing was created.' });
       } else {
         steps.push({ id: 'credentials', status: 'error', owner: 'agent', why: `Sign-up failed. ${describe(err)}`, do: 'If this address already has a Molted account, create an API key in the Molted app, set MOLTED_API_KEY and run setup again.' });
       }

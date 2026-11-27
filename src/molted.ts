@@ -1,6 +1,8 @@
 // The Molted HTTP client. Everything goes to one base URL (the mailbox host),
 // as the Molted CLI does. See docs/molted-api-notes.md for each fact used here.
 import { readFileSync } from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
 
 export const DEFAULT_BASE_URL = 'https://mailbox.molted.email';
 export const VERSION: string = (() => {
@@ -12,6 +14,56 @@ export const VERSION: string = (() => {
 })();
 const CLIENT_ID = `molted-pinger/${VERSION}`;
 const REQUEST_TIMEOUT_MS = 20_000;
+const MAX_RESPONSE_BYTES = 5 * 1024 * 1024;
+
+interface RawResponse {
+  status: number;
+  text: string;
+  setCookie: string[];
+}
+
+/**
+ * One request with node:http(s), not fetch. Node's fetch always adds
+ * `sec-fetch-mode: cors`, and Molted's auth routes treat any Sec-Fetch header
+ * as a browser and answer 403 INVALID_ORIGIN (seen live on sign-up,
+ * 2026-11-27). The Molted CLI uses node:https for the same reason it works.
+ * Sends only the headers given. Never follows a redirect.
+ */
+function rawRequest(target: string, method: string, headers: Record<string, string>, body: string | undefined): Promise<RawResponse> {
+  return new Promise((resolve, reject) => {
+    const url = new URL(target);
+    const lib = url.protocol === 'https:' ? https : http;
+    const payload = body === undefined ? null : Buffer.from(body, 'utf8');
+    const all = payload ? { ...headers, 'Content-Length': String(payload.length) } : headers;
+    const req = lib.request(url, { method, headers: all, agent: false }, (res) => {
+      const chunks: Buffer[] = [];
+      let size = 0;
+      res.on('data', (c: Buffer) => {
+        size += c.length;
+        if (size > MAX_RESPONSE_BYTES) {
+          req.destroy(new Error('response too large'));
+          return;
+        }
+        chunks.push(c);
+      });
+      res.on('end', () => {
+        clearTimeout(timer);
+        resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString('utf8'), setCookie: res.headers['set-cookie'] ?? [] });
+      });
+      res.on('error', (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+    });
+    const timer = setTimeout(() => req.destroy(new Error('timeout')), REQUEST_TIMEOUT_MS);
+    req.on('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
 
 export class MoltedError extends Error {
   /** 0 for a network failure. */
@@ -132,32 +184,26 @@ export class MoltedClient {
     if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
     if (opts.auth !== false && this.apiKey) headers.Authorization = `Bearer ${this.apiKey}`;
     if (opts.cookie) headers.Cookie = opts.cookie;
-    let res: Response;
+    let res: RawResponse;
     try {
-      res = await fetch(this.baseUrl + path, {
-        method,
-        headers,
-        body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-        redirect: 'error',
-      });
+      res = await rawRequest(this.baseUrl + path, method, headers, opts.body === undefined ? undefined : JSON.stringify(opts.body));
     } catch (err) {
-      const name = err instanceof Error ? err.name : 'Error';
-      throw new MoltedError(`Molted could not be reached (${name === 'TimeoutError' ? 'timeout' : 'network error'})`, 0, null, null);
+      const timedOut = err instanceof Error && err.message === 'timeout';
+      throw new MoltedError(`Molted could not be reached (${timedOut ? 'timeout' : 'network error'})`, 0, null, null);
     }
-    const text = await res.text();
     let data: unknown = null;
     try {
-      data = text ? JSON.parse(text) : null;
+      data = res.text ? JSON.parse(res.text) : null;
     } catch {
       data = null;
     }
-    if (!res.ok) {
+    // A redirect is never followed, so it is an error like any other non-2xx answer.
+    if (res.status < 200 || res.status > 299) {
       const code = errorCode(data);
       const detail = [code, errorMessage(data)].filter(Boolean).join(', ');
       throw new MoltedError(`Molted answered ${res.status} on ${method} ${path.split('?')[0]}${detail ? ` (${detail})` : ''}`, res.status, code, data);
     }
-    return { data, setCookie: res.headers.getSetCookie() };
+    return { data, setCookie: res.setCookie };
   }
 
   /** Returns the session cookie to send with createKey. The password is the caller's to forget. */

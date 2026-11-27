@@ -66,6 +66,8 @@ export class FakeMolted {
 
   // ---- switches -----------------------------------------------------------
   signupsClosed = false;
+  /** Production rate-limits sign-up per client. Seen live 2026-11-27. */
+  signupRateLimited = false;
   /** 'trial' blocks sends with trial_not_activated until a plan is active. */
   plan: 'trial' | 'free' = 'trial';
   /** True once a person owns the workspace (take-over or claim done). */
@@ -222,6 +224,16 @@ export class FakeMolted {
     const method = req.method ?? 'GET';
     const path = url.pathname;
 
+    // Production (better-auth's fetch-metadata CSRF check) validates the origin of any
+    // /api/auth request that carries a Sec-Fetch-*, Origin or Referer header, and a
+    // server-side client has no trusted origin. Node's fetch always sends
+    // `sec-fetch-mode: cors`, so a client built on it gets this 403. Observed live 2026-11-27.
+    if (path.startsWith('/api/auth/')) {
+      const browserish = ['sec-fetch-site', 'sec-fetch-mode', 'sec-fetch-dest', 'origin', 'referer'];
+      if (browserish.some((h) => String(req.headers[h] ?? '').trim())) {
+        return this.json(res, 403, { code: 'INVALID_ORIGIN', message: 'Invalid origin' });
+      }
+    }
     if (method === 'POST' && path === '/api/auth/sign-up/email') return this.signUp(res, body);
     if (method === 'POST' && path === '/v1/me/keys') {
       if (!this.sessionCookie || !(req.headers.cookie ?? '').includes(this.sessionCookie)) {
@@ -263,6 +275,9 @@ export class FakeMolted {
   }
 
   private signUp(res: http.ServerResponse, body: Record<string, unknown>): void {
+    if (this.signupRateLimited) {
+      return this.json(res, 429, { message: 'Too many requests. Please try again later.' });
+    }
     if (this.signupsClosed) {
       const waitlistUrl = 'https://molted.email/signup';
       return this.json(res, 403, {
