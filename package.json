@@ -1,0 +1,19 @@
+{
+  "name": "molted-pinger",
+  "version": "0.1.0",
+  "description": "Self-hosted endpoint monitor that emails you through Molted Email. One incident is one thread you can answer.",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "bin": { "molted-pinger": "src/cli.ts" },
+  "scripts": {
+    "test": "node --test --test-concurrency=1 \"test/*.test.ts\"",
+    "typecheck": "tsc --noEmit",
+    "start": "node --env-file-if-exists=.env src/cli.ts run"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "typescript": "^7.0.2"
+  }
+}
