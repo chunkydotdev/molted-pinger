@@ -1,0 +1,273 @@
+#!/usr/bin/env node
+// Command entry: setup, doctor, run, check, test-alert.
+import { join, resolve } from 'node:path';
+import { runCheck } from './checker.ts';
+import { ConfigError, loadConfig, type Config } from './config.ts';
+import { Monitor } from './daemon.ts';
+import { log } from './log.ts';
+import { MoltedClient, MoltedError, VERSION, resolveBaseUrl } from './molted.ts';
+import { Notifier } from './notifier.ts';
+import { ReplyPoller } from './replies.ts';
+import { BindRefusedError, assertBindAllowed, buildStatus, startServer } from './server.ts';
+import { HEARTBEAT_KEY, resolveApiKey, runDoctor, runSetup } from './setup.ts';
+import { Store } from './store.ts';
+
+const USAGE = `molted-pinger ${VERSION}
+
+Usage: node src/cli.ts <command> [options]
+
+Commands
+  setup --email <address>   Get a Molted key and make sending work. Safe to re-run. Prints JSON.
+        [--wait]            Keep polling until the person has done their step (10 minutes at most).
+        [--wait-timeout <seconds>]
+  doctor                    Read-only report: Molted, config, checks, daemon, outbox. Prints JSON.
+  run                       The monitor: scheduler, alerts, reply reader, status page.
+  check [--json]            Run every check once and print the results. Sends nothing.
+  test-alert [--json]       Send one test alert to alertTo.
+
+Exit codes for setup and doctor: 0 ready, 2 waiting on a person, 1 error.
+
+Environment
+  MOLTED_API_KEY     Use an existing Molted workspace instead of signing up.
+  PINGER_CONFIG      Config file. Default ./pinger.config.json
+  PINGER_DATA_DIR    Database and credentials. Default ./data
+  PINGER_HOST        Bind address. Default 127.0.0.1
+  PINGER_PORT        Port. Default 8377
+  PINGER_PASSWORD    Required for any bind address other than loopback.
+  MOLTED_BASE_URL    Default https://mailbox.molted.email
+
+Agents: read AGENTS.md for the whole setup.
+`;
+
+const env = process.env;
+const configPath = resolve(env.PINGER_CONFIG || 'pinger.config.json');
+const dataDir = resolve(env.PINGER_DATA_DIR || 'data');
+
+function out(value: unknown): void {
+  process.stdout.write(JSON.stringify(value, null, 2) + '\n');
+}
+
+function flag(args: string[], name: string): boolean {
+  return args.includes(name);
+}
+
+function option(args: string[], name: string): string | undefined {
+  const i = args.indexOf(name);
+  if (i >= 0) return args[i + 1];
+  const eq = args.find((a) => a.startsWith(`${name}=`));
+  return eq ? eq.slice(name.length + 1) : undefined;
+}
+
+function tryConfig(): Config | null {
+  try {
+    return loadConfig(configPath, env);
+  } catch {
+    return null;
+  }
+}
+
+/** Load the config or print why not. The message names the field, never a resolved value. */
+function requireConfig(json: boolean): Config | null {
+  try {
+    return loadConfig(configPath, env);
+  } catch (err) {
+    const message = err instanceof ConfigError ? err.message : 'the config could not be loaded';
+    if (json) out({ error: 'config_invalid', message });
+    process.stderr.write(`Config error. ${message}\n`);
+    return null;
+  }
+}
+
+function requireClient(json: boolean): MoltedClient | null {
+  const key = resolveApiKey(env, dataDir);
+  if (!key) {
+    const message = 'No Molted key. Run `node src/cli.ts setup --email <address>` first, or set MOLTED_API_KEY.';
+    if (json) out({ error: 'no_credentials', message });
+    process.stderr.write(message + '\n');
+    return null;
+  }
+  return new MoltedClient({ baseUrl: resolveBaseUrl(env), apiKey: key.apiKey });
+}
+
+async function cmdSetup(args: string[]): Promise<number> {
+  const email = option(args, '--email');
+  const timeout = Number(option(args, '--wait-timeout'));
+  const { report, exitCode } = await runSetup({
+    email, alertTo: tryConfig()?.alertTo ?? email, env, dataDir,
+    wait: flag(args, '--wait') || Number.isFinite(timeout) && timeout > 0,
+    ...(Number.isFinite(timeout) && timeout > 0 ? { waitTimeoutMs: timeout * 1000 } : {}),
+  });
+  out(report);
+  return exitCode;
+}
+
+async function cmdDoctor(): Promise<number> {
+  const { report, exitCode } = await runDoctor({ env, dataDir, configPath });
+  out(report);
+  return exitCode;
+}
+
+async function cmdCheck(args: string[]): Promise<number> {
+  const json = flag(args, '--json');
+  const config = requireConfig(json);
+  if (!config) return 1;
+  const results = await Promise.all(config.checks.map(async (c) => ({ id: c.id, name: c.name, url: c.displayUrl, ...(await runCheck(c)) })));
+  if (json) {
+    out({ results });
+  } else {
+    for (const r of results) process.stdout.write(`${r.result.padEnd(4)}  ${String(r.latencyMs).padStart(6)} ms  ${r.id.padEnd(20)}  ${r.reason}\n`);
+  }
+  return results.some((r) => r.result === 'fail') ? 1 : 0;
+}
+
+async function cmdTestAlert(args: string[]): Promise<number> {
+  const json = flag(args, '--json');
+  const config = requireConfig(json);
+  if (!config) return 1;
+  const molted = requireClient(json);
+  if (!molted) return 1;
+  const store = new Store(join(dataDir, 'pinger.db'));
+  try {
+    const answer = await new Notifier({ config, store, molted }).sendTest(`manual-${Date.now()}`);
+    const sent = answer.status !== 'blocked';
+    const message = sent
+      ? `Molted accepted a test alert to ${config.alertTo} (${answer.status}).`
+      : `Molted blocked the test alert (${answer.reason ?? 'no reason given'}).${answer.reason === 'cooldown' ? ' A test alert went out less than ten minutes ago.' : ' Run doctor for details.'}`;
+    if (json) out({ sent, status: answer.status, reason: answer.reason ?? null, to: config.alertTo, message });
+    else process.stdout.write(message + '\n');
+    return sent ? 0 : 1;
+  } catch (err) {
+    const message = err instanceof MoltedError ? err.message : 'the test alert failed';
+    if (json) out({ sent: false, error: message });
+    process.stderr.write(message + '\n');
+    return 1;
+  } finally {
+    store.close();
+  }
+}
+
+async function cmdRun(): Promise<number> {
+  const host = env.PINGER_HOST ?? '127.0.0.1';
+  const password = env.PINGER_PASSWORD || undefined;
+  // First thing, before the config, the key or the network: never come up exposed.
+  try {
+    assertBindAllowed(host, password);
+  } catch (err) {
+    process.stderr.write(`${err instanceof BindRefusedError ? err.message : 'Bind refused.'}\n`);
+    return 1;
+  }
+  const port = env.PINGER_PORT === undefined || env.PINGER_PORT === '' ? 8377 : Number(env.PINGER_PORT);
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    process.stderr.write('PINGER_PORT must be a port number.\n');
+    return 1;
+  }
+  const config = requireConfig(false);
+  if (!config) return 1;
+  const molted = requireClient(false);
+  if (!molted) return 1;
+
+  const store = new Store(join(dataDir, 'pinger.db'));
+  const notifier = new Notifier({ config, store, molted });
+  const monitor = new Monitor({ config, store, notifier });
+  const poller = new ReplyPoller({ config, store, molted, notifier });
+  monitor.closeOrphans();
+
+  const server = await startServer({ host, port, password, status: () => buildStatus({ config, store, now: Date.now() }) });
+  log('started', { url: server.url, checks: config.checks.length, auth: password ? 'basic' : 'none (loopback only)' });
+
+  const refreshMolted = async () => {
+    try {
+      const setup = await molted.getSetup();
+      const blocking = setup.steps.find((s) => s.id === setup.next?.step);
+      store.setMeta('molted_ready', { ready: setup.readyToSend, why: setup.readyToSend ? null : blocking?.why ?? setup.next?.do ?? 'Run doctor for details.', at: Date.now() });
+      if (!setup.readyToSend) log('molted_not_ready', { step: setup.next?.step ?? null });
+    } catch (err) {
+      store.setMeta('molted_ready', { ready: false, why: err instanceof MoltedError ? err.message : 'Molted could not be reached.', at: Date.now() });
+    }
+  };
+
+  let stopping = false;
+  let busy = false;
+  let lastFlush = 0;
+  let lastPoll = 0;
+  let lastMolted = 0;
+  const pollEvery = Math.max(15, Number(env.PINGER_REPLY_POLL_SECONDS) || 60) * 1000;
+  const loop = setInterval(() => {
+    if (busy || stopping) return;
+    busy = true;
+    void (async () => {
+      const now = Date.now();
+      try {
+        if (now - lastMolted >= 10 * 60_000) {
+          lastMolted = now;
+          await refreshMolted();
+        }
+        await monitor.tick();
+        if (now - lastFlush >= 5_000) {
+          lastFlush = now;
+          store.setMeta(HEARTBEAT_KEY, { at: now, pid: process.pid });
+          await notifier.flush();
+        }
+        if (now - lastPoll >= pollEvery) {
+          lastPoll = now;
+          const applied = await poller.poll();
+          if (applied > 0) await notifier.flush();
+        }
+      } catch (err) {
+        log('loop_error', { error: err instanceof Error ? err.name : 'error' });
+      } finally {
+        busy = false;
+      }
+    })();
+  }, 1000);
+
+  return new Promise<number>((resolveExit) => {
+    const stop = (signal: string) => {
+      if (stopping) return;
+      stopping = true;
+      clearInterval(loop);
+      log('stopping', { signal });
+      void server.close().then(() => {
+        const wait = setInterval(() => {
+          if (busy) return;
+          clearInterval(wait);
+          store.close();
+          resolveExit(0);
+        }, 50);
+      });
+    };
+    process.on('SIGINT', () => stop('SIGINT'));
+    process.on('SIGTERM', () => stop('SIGTERM'));
+  });
+}
+
+async function main(): Promise<number> {
+  const [command, ...args] = process.argv.slice(2);
+  if (!command || command === 'help' || command === '--help' || command === '-h') {
+    process.stdout.write(USAGE);
+    return 0;
+  }
+  if (command === '--version' || command === '-v') {
+    process.stdout.write(VERSION + '\n');
+    return 0;
+  }
+  switch (command) {
+    case 'setup': return cmdSetup(args);
+    case 'doctor': return cmdDoctor();
+    case 'run': return cmdRun();
+    case 'check': return cmdCheck(args);
+    case 'test-alert': return cmdTestAlert(args);
+    default:
+      process.stderr.write(`Unknown command ${JSON.stringify(command.slice(0, 40))}.\n\n${USAGE}`);
+      return 1;
+  }
+}
+
+main().then(
+  (code) => { process.exitCode = code; },
+  (err: unknown) => {
+    // Never print an unknown error object: it could carry a URL or a header.
+    process.stderr.write(`molted-pinger failed (${err instanceof Error ? err.name : 'error'}).\n`);
+    process.exitCode = 1;
+  },
+);

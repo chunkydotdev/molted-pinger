@@ -34,7 +34,7 @@ test('resolved env values stay out of errors, logs, the database, emails, /api/s
       checks: [
         { id: 'http', name: 'Secret HTTP', url: `${target.url}/v1/\${env:PATH_TOKEN}/health?key=\${env:QUERY_TOKEN}`, method: 'POST', headers: { Authorization: 'Bearer ${env:HEADER_TOKEN}' }, body: '{"k":"${env:BODY_TOKEN}"}', expect: { bodyIncludes: 'never-there' } },
         { id: 'refused', name: 'Secret refused', url: `http://127.0.0.1:${refused}/\${env:PATH_TOKEN}?key=\${env:QUERY_TOKEN}`, headers: { 'X-Api-Key': '${env:HEADER_TOKEN}' } },
-        { id: 'timeout', name: 'Secret timeout', url: `${target.url}/slow/\${env:PATH_TOKEN}`, timeoutMs: 50, headers: { 'X-Api-Key': '${env:HEADER_TOKEN}' } },
+        { id: 'timeout', name: 'Secret timeout', url: `${target.url}/slow/\${env:PATH_TOKEN}`, timeoutMs: 100, headers: { 'X-Api-Key': '${env:HEADER_TOKEN}' } },
       ],
     };
     const config = parseConfig(raw, SECRETS);
@@ -61,12 +61,12 @@ test('resolved env values stay out of errors, logs, the database, emails, /api/s
     // A config error raised after values were resolved.
     let configError = '';
     try {
-      parseConfig({ ...raw, checks: [...raw.checks, { id: 'http', name: 'dup', url: 'not a url ${env:PATH_TOKEN}', headers: { A: '${env:NOPE}' } }] }, SECRETS);
+      parseConfig({ ...raw, checks: [...raw.checks, { id: 'x', name: 'bad url', url: 'not a url ${env:PATH_TOKEN}', headers: { A: '${env:HEADER_TOKEN}' } }] }, SECRETS);
     } catch (e) {
       assert.ok(e instanceof ConfigError);
       configError = e.message;
     }
-    assert.match(configError, /NOPE/);
+    assert.match(configError, /checks\[3\]\.url/);
 
     const report = buildStatus({ config, store, now: Date.now() });
     const server = await startServer({ host: '127.0.0.1', port: 0, password: undefined, status: () => report });

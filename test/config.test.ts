@@ -84,6 +84,10 @@ test('the display url never carries a resolved value, a query string or userinfo
   const d = c.checks[0]!.displayUrl;
   for (const s of ['pw-secret-1', 'seg-secret-2', 'q-secret-3', 'user:']) assert.ok(!d.includes(s), `${d} leaks ${s}`);
   assert.match(d, /\$\{env:HOST\}/);
+  // Values written straight into the config are hidden the same way.
+  const lit = parseConfig({ ...base(), checks: [{ id: 'a', name: 'x', url: 'https://bob:literal-pw@a.test/h?api_key=literal-key#frag-secret' }] }, {});
+  assert.equal(lit.checks[0]!.displayUrl, 'https://a.test/h');
+  assert.equal(lit.checks[0]!.url, 'https://bob:literal-pw@a.test/h?api_key=literal-key#frag-secret');
 });
 
 test('a later config error does not print values resolved earlier', () => {

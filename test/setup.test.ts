@@ -178,7 +178,7 @@ test('doctor is read-only and reports local facts', async () => {
     await runSetup({ email: 'dev@corp.io', env: w.env, dataDir: w.dataDir });
     const before = w.fake.requests.length;
     const configPath = join(w.dir, 'pinger.config.json');
-    writeFileSync(configPath, JSON.stringify({ alertTo: 'dev@corp.io', checks: [{ id: 'self', name: 'Fake Molted', url: `${w.fake.baseUrl}/nothing`, expect: { status: [404] } }] }));
+    writeFileSync(configPath, JSON.stringify({ alertTo: 'dev@corp.io', checks: [{ id: 'self', name: 'Fake Molted', url: `${w.fake.baseUrl}/nothing`, expect: { status: [401] } }] }));
     const d = await runDoctor({ env: w.env, dataDir: w.dataDir, configPath });
     assert.equal(d.exitCode, 2, 'waiting on the human');
     assert.equal(d.report.ready, false);

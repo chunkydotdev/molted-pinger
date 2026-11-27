@@ -97,3 +97,53 @@ test('setup prints JSON and uses exit code 2 while it waits on the human', async
     assert.equal(alert.code, 1, 'test-alert needs a config for alertTo');
   } finally { await fake.close(); tmp.cleanup(); }
 });
+
+test('run: checks, alerts through Molted, serves the page with auth, and stops cleanly on SIGTERM', async () => {
+  const tmp = tmpDir();
+  const target = await startTarget();
+  const fake = new FakeMolted();
+  await fake.start();
+  target.mode = { status: 500, body: 'boom', delayMs: 0 };
+  const configPath = join(tmp.dir, 'pinger.config.json');
+  writeFileSync(configPath, JSON.stringify({ alertTo: 'dev@example.com', defaults: { failAfter: 1 }, checks: [{ id: 'api', name: 'API health', url: `${target.url}/health` }] }));
+  const child = spawn(process.execPath, [CLI, 'run'], {
+    env: {
+      PATH: process.env.PATH ?? '', NODE_TEST_CONTEXT: 'child', PINGER_CONFIG: configPath, PINGER_DATA_DIR: join(tmp.dir, 'data'),
+      PINGER_HOST: '127.0.0.1', PINGER_PORT: '0', PINGER_PASSWORD: 'pw-for-test', MOLTED_BASE_URL: fake.baseUrl, MOLTED_API_KEY: fake.seedKey(),
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let stderr = '';
+  child.stderr.on('data', (d) => { stderr += d; });
+  const exited = new Promise<number | null>((resolve) => child.on('close', resolve));
+  const until = async (what: string, cond: () => boolean | Promise<boolean>) => {
+    const deadline = Date.now() + 15_000;
+    while (Date.now() < deadline) {
+      if (await cond()) return;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    throw new Error(`timed out waiting for ${what}\n${stderr}`);
+  };
+  try {
+    await until('the started line', () => /"event":"started"/.test(stderr));
+    const url = /"url":"(http:\/\/127\.0\.0\.1:\d+)"/.exec(stderr)![1]!;
+    await until('the alert', () => fake.queued().length === 1);
+    assert.match(String(fake.queued()[0]!.payload.subject), /^\[down\] API health #/);
+    assert.equal((await fetch(`${url}/api/status`)).status, 401);
+    const auth = { authorization: `Basic ${Buffer.from('x:pw-for-test').toString('base64')}` };
+    const status = (await (await fetch(`${url}/api/status`, { headers: auth })).json()) as { checks: Array<{ status: string }>; incidents: unknown[]; alerting: { moltedReady: boolean } };
+    assert.equal(status.checks[0]!.status, 'down');
+    assert.equal(status.incidents.length, 1);
+    assert.equal(status.alerting.moltedReady, true);
+    assert.equal((await fetch(`${url}/healthz`)).status, 200);
+    child.kill('SIGTERM');
+    assert.equal(await exited, 0);
+    assert.ok(!stderr.includes('pw-for-test'));
+  } finally {
+    child.kill('SIGKILL');
+    await exited;
+    await fake.close();
+    await target.close();
+    tmp.cleanup();
+  }
+});

@@ -172,6 +172,8 @@ test('the daily cap is hard: one notice, then nothing until midnight UTC', async
     h.clock.advance(6 * HOUR);
     await h.notifier.flush();
     assert.equal(h.fake.queued().length, 4);
+    const capCalls = () => h.fake.requests.filter((r) => (r.body as { templateId?: string } | undefined)?.templateId === '_pinger-cap').length;
+    assert.equal(capCalls(), 1, 'the notice is asked for once, not on every flush');
     // After midnight UTC the held alerts for incidents still open go out.
     h.clock.advance(7 * HOUR);
     await h.notifier.flush();

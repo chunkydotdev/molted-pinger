@@ -23,7 +23,19 @@ test('any other bind address is refused without PINGER_PASSWORD', () => {
 });
 
 test('startServer refuses to listen on 0.0.0.0 without a password', async () => {
-  await assert.rejects(startServer({ host: '0.0.0.0', port: 0, password: undefined, status }), BindRefusedError);
+  for (const password of [undefined, '']) {
+    let started: Awaited<ReturnType<typeof startServer>> | null = null;
+    let error: unknown = null;
+    try {
+      started = await startServer({ host: '0.0.0.0', port: 0, password, status });
+    } catch (e) {
+      error = e;
+    }
+    // Close it first if the guard is ever gone, so a broken guard fails the test instead of hanging it.
+    if (started) await started.close();
+    assert.equal(started, null, 'the server must not listen');
+    assert.ok(error instanceof BindRefusedError);
+  }
 });
 
 test('without a password on loopback every route is open', async () => {
@@ -35,7 +47,7 @@ test('without a password on loopback every route is open', async () => {
     assert.match(await page.text(), /API health/);
     const api = await fetch(`${s.url}/api/status`);
     assert.equal(api.status, 200);
-    assert.equal((await api.json()).checks[0].status, 'down');
+    assert.equal(((await api.json()) as StatusReport).checks[0]!.status, 'down');
     assert.equal((await fetch(`${s.url}/healthz`)).status, 200);
     assert.equal((await fetch(`${s.url}/nope`)).status, 404);
     assert.equal((await fetch(`${s.url}/api/status`, { method: 'POST' })).status, 405);
