@@ -10,7 +10,7 @@
   "scripts": {
     "test": "node --test --test-concurrency=1 \"test/*.test.ts\"",
     "typecheck": "tsc --noEmit",
-    "start": "node --env-file-if-exists=.env src/cli.ts run"
+    "start": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env src/cli.ts run"
   },
   "devDependencies": {
     "@types/node": "^24.19.4",

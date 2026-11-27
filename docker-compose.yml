@@ -1,0 +1,52 @@
+# docker compose up -d                    the pinger, reachable on this machine only
+# docker compose --profile tunnel up -d   the same, plus a Cloudflare Tunnel to it
+services:
+  pinger:
+    build: .
+    image: molted-pinger:local
+    restart: unless-stopped
+    # Endpoint tokens for ${env:NAME} in the config, and MOLTED_API_KEY if you use one.
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # Inside the container the server listens on every interface, so a password is not optional.
+      PINGER_PASSWORD: ${PINGER_PASSWORD:?Set PINGER_PASSWORD in .env. The status page needs it because the container listens on every interface.}
+    ports:
+      # Published on this machine only. Change 127.0.0.1 only if you mean to expose it.
+      - "127.0.0.1:${PINGER_PUBLISH_PORT:-8377}:8377"
+    volumes:
+      - pinger-data:/data
+      - ./pinger.config.json:/config/pinger.config.json:ro
+
+  # Optional. Makes the status page reachable from the internet through Cloudflare.
+  # It needs no host port: it dials out to Cloudflare and reaches the pinger at http://pinger:8377.
+  cloudflared:
+    profiles: ["tunnel"]
+    image: cloudflare/cloudflared:2026.11.1
+    command: tunnel --no-autoupdate run
+    restart: unless-stopped
+    depends_on:
+      pinger:
+        condition: service_started
+      tunnel-token-check:
+        condition: service_completed_successfully
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:-}
+
+  # Fails with a clear message when the tunnel profile is used without a token, before cloudflared starts.
+  # A required-variable check on the service above would also break plain `docker compose up -d`,
+  # because Compose reads every service's variables, whatever profiles are active.
+  tunnel-token-check:
+    profiles: ["tunnel"]
+    image: molted-pinger:local
+    restart: "no"
+    network_mode: none
+    entrypoint: ["node", "-e"]
+    command:
+      - "if (!process.env.TUNNEL_TOKEN) { console.error('TUNNEL_TOKEN is not set. Put the token of your Cloudflare Tunnel in .env to use the tunnel profile.'); process.exit(1); }"
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:-}
+
+volumes:
+  pinger-data:
