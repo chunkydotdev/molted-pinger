@@ -302,7 +302,7 @@ export async function runDoctor(opts: DoctorOptions): Promise<{ report: DoctorRe
   let alerting: DoctorReport['alerting'] = null;
   const dbPath = join(opts.dataDir, 'pinger.db');
   if (!existsSync(dbPath)) {
-    steps.push({ id: 'daemon', status: 'todo', owner: 'agent', why: 'The monitor has never run here: there is no database in the data directory.', do: 'Start it with `npm start` or `docker compose up -d`.' });
+    steps.push({ id: 'daemon', status: 'todo', owner: 'agent', why: 'The monitor has never run here. There is no database in the data directory.', do: 'Start it with `npm start` or `docker compose up -d`.' });
   } else {
     const store = new Store(dbPath);
     try {

@@ -6,10 +6,18 @@ Last updated: 2026-11-27
 
 - **Repo:** private, `chunkydotdev/molted-pinger`. Goes public after a fresh
   agent completes the setup end to end (see the go-public issue).
-- **Built:** rails only (this file, `CLAUDE.md`, `docs/design.md`). v1 is in
-  progress.
+- **Built:** v1 as in `docs/design.md`. Config, checker, state machine,
+  SQLite store, Molted client, outbox notifier, reply commands, `setup`,
+  `doctor`, `run`, `check`, `test-alert`, status page, Dockerfile, compose
+  file with an optional Cloudflare Tunnel profile, CI workflow.
+- **Tested:** 99 tests with `node:test`, all against the in-repo fake Molted
+  server and local HTTP servers. No test touches the network. The Docker
+  image was built once locally and its `--help`, `check`, bind refusal and
+  SQLite access as the `node` user were run by hand.
 - **Deployed:** nowhere. No real user runs it.
-- **Verified against production Molted:** nothing yet.
+- **Verified against production Molted:** nothing. Every Molted fact the code
+  relies on was read from Molted's source or its reference, not observed.
+  They are listed in `docs/molted-api-notes.md`.
 
 ## Premises checked
 
@@ -19,18 +27,49 @@ Last updated: 2026-11-27
 | A fresh agent-owned workspace can send | No. It is on trial with sends blocked | same |
 | Free plan can be activated by the agent's key | Only after a person owns the workspace (take-over email or claim link) | same |
 | A reply with a spoofed From can join an incident thread | No. Without our Message-ID it needs a DMARC pass, else it starts a new thread | same |
+| Any template id starting with `_` works as a cooldown bucket with inline content | Yes, when `payload.text` or `payload.html` is non-empty | molted-mail `apps/api/src/modules/send/send.service.ts:860-893`, 2026-11-27 |
+| The send response exposes the thread id | No. Only `requestId` and `status`. The pinger finds the thread by its subject | `send.service.ts:2257-2263`, 2026-11-27 |
+| Two sends to one recipient from one mailbox share a thread | No. Every send without a `threadId` starts its own thread. The reference (skill.md:3774) says otherwise and is wrong | molted-mail `packages/mail-policy/src/send-gate.ts:435-520`, 2026-11-27 |
+| A retry after `blocked` can reuse its `dedupeKey` | No. A blocked send uses the key up and the retry answers `duplicate`. Retries use a new attempt key | `send.service.ts:2262-2296, 2807-2816`, 2026-11-27 |
 
 ## Assumptions not yet verified
 
-- Any template id starting with `_` works as a cooldown bucket with inline
-  content (the reference names `_default` and `_followup`).
-- How a send response exposes the thread id, and whether two sends to the same
-  recipient from the same mailbox land in one thread or two.
+These are also in `docs/molted-api-notes.md` under ASSUMPTIONS.
+
 - The whole flow against production: sign-up, take-over click, activate Free,
   first alert, reply `ack`.
+- The owner's reply really joins the incident thread (their mail client keeps
+  `In-Reply-To`, or their provider passes DMARC).
+- Gmail and Apple Mail show the follow-ups in one conversation. The pinger
+  sets `In-Reply-To`, `References` and a `Re:` subject, and nobody has looked
+  at a real inbox yet.
+- `fromEmail` on an inbound message is the bare address. Both forms are
+  handled.
+- A Free workspace receives replies without a hold, and its allowance covers
+  a monitor's volume.
+- `docker compose up -d` end to end. The compose file was validated with
+  `docker compose config` and the image was built, but the stack was never
+  left running and the `cloudflared` container was never started.
+- The pinned `cloudflare/cloudflared:2026.11.1` tag exists (checked with
+  `docker manifest inspect`). That it connects with a real token is unverified.
+- CI on GitHub. The workflow file is written and has not run yet.
+
+## Known gaps
+
+- The out-of-scope list in `docs/design.md` says "tracked as issues". The
+  issues are not filed yet.
+- `setup` in Docker and `setup` with plain Node store the key in different
+  places. `AGENTS.md` tells the agent to pick one. Nothing in the code stops
+  a mix-up, and a second sign-up for the same address fails.
+- With `MOLTED_API_KEY` set and no person owning the workspace, a claim link
+  is requested on every `setup` run (Molted allows 5 an hour). With a stored
+  key it is cached.
+- Molted's reference disagrees with its code in two places (skill.md:3774 on
+  thread matching, and the flat response example at skill.md:3975). Worth an
+  issue in molted-mail. Not filed.
 
 ## Next
 
-1. Build v1 per `docs/design.md`.
-2. Live end-to-end run with a real account (needs one click from Magnus).
-3. Go-public checklist.
+1. Live end-to-end run with a real account (needs one click from Magnus).
+2. Look at the alert thread in a real inbox, and reply `ack` to it.
+3. File the deferred-scope issues and the go-public checklist.

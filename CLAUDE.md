@@ -21,8 +21,10 @@ what is built, what is verified against production Molted and what is not.
 This file describes rules that stay true; `STATUS.md` describes what is true
 today.
 
-As of the first commit: nothing is deployed, the repo is private and no real
-user runs it. That line will go stale. `STATUS.md` wins when they disagree.
+As of v1 (2026-11-27): built and tested against the fake Molted server only.
+Nothing is deployed, nothing is verified against production Molted, the repo
+is private and no real user runs it. That line will go stale. `STATUS.md`
+wins when they disagree.
 
 ## Commands
 
@@ -46,6 +48,12 @@ imports carry the `.ts` extension.
 - **Tests never touch the network.** The Molted client is tested against the
   in-repo fake server (`test/fake-molted.ts`). Checks are tested against a
   local `node:http` server on an ephemeral port.
+  Under `node:test` the client refuses any base URL that is not loopback.
+  The fake implements what `docs/molted-api-notes.md` says, not what would be
+  convenient. Change the notes and the fake together.
+- **A guard gets a test that was seen to fail.** For the bind refusal, the
+  auth check, the daily cap, the reply sender check and the env value leak
+  check: break the guard, watch its test fail, restore it.
 - **Secrets stay out of git and out of logs.** The Molted API key lives in
   `data/credentials.json` (mode 0600, gitignored). Endpoint tokens live in
   `.env` (gitignored) and are referenced from the config as `${env:NAME}`.
@@ -79,7 +87,9 @@ src/molted.ts     Molted HTTP client
 src/setup.ts      idempotent setup and the doctor report
 src/notifier.ts   incidents to emails, outbox retry, caps
 src/replies.ts    read replies in incident threads, apply commands
+src/daemon.ts     scheduler: due checks, transitions, incidents, reminders
 src/server.ts     status page and JSON API
+src/log.ts        one JSON line per event on stderr
 test/             node:test suites and the fake Molted server
 docs/             design, Molted API notes
 ```
