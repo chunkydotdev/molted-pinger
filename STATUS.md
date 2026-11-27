@@ -52,12 +52,9 @@ These are also in `docs/molted-api-notes.md` under ASSUMPTIONS.
   left running and the `cloudflared` container was never started.
 - The pinned `cloudflare/cloudflared:2026.11.1` tag exists (checked with
   `docker manifest inspect`). That it connects with a real token is unverified.
-- CI on GitHub. The workflow file is written and has not run yet.
 
 ## Known gaps
 
-- The out-of-scope list in `docs/design.md` says "tracked as issues". The
-  issues are not filed yet.
 - `setup` in Docker and `setup` with plain Node store the key in different
   places. `AGENTS.md` tells the agent to pick one. Nothing in the code stops
   a mix-up, and a second sign-up for the same address fails.
@@ -65,11 +62,17 @@ These are also in `docs/molted-api-notes.md` under ASSUMPTIONS.
   is requested on every `setup` run (Molted allows 5 an hour). With a stored
   key it is cached.
 - Molted's reference disagrees with its code in two places (skill.md:3774 on
-  thread matching, and the flat response example at skill.md:3975). Worth an
-  issue in molted-mail. Not filed.
+  thread matching, and the flat response example at skill.md:3975). Filed as
+  chunkydotdev/molted-mail#3186, with two API gaps (no thread id in the send
+  response, no threading headers on a `threadId` send).
+
+## CI
+
+The `ci` workflow (typecheck and tests on ubuntu-latest, Node 24) ran green on
+commit `0c818ee`, 2026-11-27.
 
 ## Next
 
-1. Live end-to-end run with a real account (needs one click from Magnus).
+1. Live end-to-end run with a real account (#2, needs one click from Magnus).
 2. Look at the alert thread in a real inbox, and reply `ack` to it.
-3. File the deferred-scope issues and the go-public checklist.
+3. Go-public checklist (#3). Deferred scope is filed as #4 to #11.
