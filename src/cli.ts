@@ -18,6 +18,7 @@ Usage: node src/cli.ts <command> [options]
 
 Commands
   setup --email <address>   Get a Molted key and make sending work. Safe to re-run. Prints JSON.
+        [--name <name>]     The developer's name for the Molted account. Default is the part of the address before the @.
         [--wait]            Keep polling until the person has done their step (10 minutes at most).
         [--wait-timeout <seconds>]
   doctor                    Read-only report: Molted, config, checks, daemon, outbox. Prints JSON.
@@ -91,9 +92,10 @@ function requireClient(json: boolean): MoltedClient | null {
 
 async function cmdSetup(args: string[]): Promise<number> {
   const email = option(args, '--email');
+  const name = option(args, '--name');
   const timeout = Number(option(args, '--wait-timeout'));
   const { report, exitCode } = await runSetup({
-    email, alertTo: tryConfig()?.alertTo ?? email, env, dataDir,
+    email, name, alertTo: tryConfig()?.alertTo ?? email, env, dataDir,
     wait: flag(args, '--wait') || Number.isFinite(timeout) && timeout > 0,
     ...(Number.isFinite(timeout) && timeout > 0 ? { waitTimeoutMs: timeout * 1000 } : {}),
   });

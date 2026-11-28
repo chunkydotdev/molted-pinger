@@ -181,6 +181,11 @@ export class MoltedClient {
     return { readyToSend: d.readyToSend === true, next: d.next ?? null, steps: Array.isArray(d.steps) ? d.steps : [] };
   }
 
+  /** Sets the display name recipients see as the sender. An agent key may do this (skill.md, mailbox rules). */
+  async renameMailbox(id: string, displayName: string): Promise<void> {
+    await this.call('PATCH', `/v1/agent/mailboxes/${encodeURIComponent(id)}`, { body: { displayName } });
+  }
+
   async billingStatus(): Promise<BillingStatus> {
     return (await this.call('GET', '/v1/billing/status')).data as BillingStatus;
   }

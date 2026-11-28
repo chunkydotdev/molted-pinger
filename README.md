@@ -127,7 +127,8 @@ Environment variables:
 ## Commands
 
 ```text
-node src/cli.ts setup --email <address> [--wait]   get a Molted key and make sending work, safe to re-run
+node src/cli.ts setup --email <address> [--name <your name>] [--wait]
+                                                   get a Molted key and make sending work, safe to re-run
 node src/cli.ts doctor                             read-only health report as JSON
 node src/cli.ts check [--json]                     run every check once, send nothing
 node src/cli.ts test-alert [--json]                send one test email

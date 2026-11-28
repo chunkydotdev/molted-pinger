@@ -24,6 +24,8 @@ one changes, change this file and the fake together.
 | Fact | Checked in | Date |
 |---|---|---|
 | `POST /api/auth/sign-up/email` with `{name, email, password}` sets a session cookie (`Set-Cookie`). | `MM/packages/cli/src/commands/auth.ts:457-480`, skill.md:281-292 | 2026-11-27 |
+| The sign-up `name` becomes the user's name (the welcome email greets it), the workspace name, the first mailbox's local part and its display name. | `MM/apps/api/src/modules/tenants/tenants.service.ts:495-497, 637-651`; seen live 2026-11-28 (welcome email "Hi molted-pinger", sender `molted-pinger@agent.molted.email`) | 2026-11-28 |
+| `PATCH /v1/agent/mailboxes/:id` with `{displayName}` (at most 100 characters) is open to an agent key. On the shared domain a screened name (role words such as `support` or `alerts`, a short brand list, anything shaped like an address) is refused with 400. `molted-pinger` contains none of them. | skill.md:738-744, `MM/packages/mail-policy/src/display-name-floor.ts:36-59` | 2026-11-28 |
 | `POST /v1/me/keys` with `{label}` and that cookie returns `{id, keyPrefix, rawKey, label}`. `rawKey` is shown once. | `MM/packages/cli/src/commands/auth.ts:482-501` | 2026-11-27 |
 | The CLI joins several `Set-Cookie` headers with `; ` and sends the result back as `Cookie`. The pinger sends only the `name=value` part of each, which is the stricter form of the same thing. | `MM/packages/cli/src/client.ts:118-120,157` | 2026-11-27 |
 | Paused sign-ups answer `403 {code: "SIGNUPS_CLOSED", message, waitlistUrl}`. | `MM/apps/api/src/modules/auth/auth.instance.ts:636-645`, skill.md:27-29 | 2026-11-27 |

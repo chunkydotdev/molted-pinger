@@ -85,6 +85,11 @@ export class FakeMolted {
 
   // ---- state --------------------------------------------------------------
   accountEmail: string | null = null;
+  /** The sign-up name. Molted uses it for the account, the workspace, and the first mailbox's sender name. */
+  accountName: string | null = null;
+  mailboxDisplayName: string | null = null;
+  /** The next rename of the mailbox answers 503. */
+  renameFails = false;
   password: string | null = null;
   sessionCookie: string | null = null;
   keys = new Set<string>();
@@ -257,6 +262,21 @@ export class FakeMolted {
       return this.json(res, 200, { plan: 'free' });
     }
     if (method === 'POST' && path === '/v1/agent/login-token') return this.loginToken(res, body);
+    const mb = /^\/v1\/agent\/mailboxes\/([^/]+)$/.exec(path);
+    if (method === 'PATCH' && mb) {
+      if (mb[1] !== this.mailboxId) return this.json(res, 404, { error: 'not_found' });
+      if (this.renameFails) {
+        this.renameFails = false;
+        return this.json(res, 503, { error: 'service_unavailable' });
+      }
+      // On the shared domain an update with a screened display name is refused (skill.md, mailbox rules).
+      const name = typeof body.displayName === 'string' ? body.displayName : null;
+      if (name === null || name.length > 100 || /support|billing|admin|alert|team|@/i.test(name)) {
+        return this.json(res, 400, { error: 'Bad Request', message: 'display name not allowed' });
+      }
+      this.mailboxDisplayName = name;
+      return this.json(res, 200, { id: this.mailboxId, address: this.mailboxAddress, displayName: name, status: 'active' });
+    }
     if (method === 'POST' && path === '/v1/agent/request-send') return this.requestSend(res, body);
     if (method === 'GET' && path === '/v1/agent/threads') return this.listThreads(res, url);
     const m = /^\/v1\/agent\/threads\/([^/]+)$/.exec(path);
@@ -286,6 +306,8 @@ export class FakeMolted {
     }
     this.accountEmail = email;
     this.password = password;
+    this.accountName = String(body.name);
+    this.mailboxDisplayName = String(body.name);
     this.ownerHuman = false;
     this.plan = 'trial';
     this.sessionCookie = `better-auth.session_token=${randomUUID()}`;

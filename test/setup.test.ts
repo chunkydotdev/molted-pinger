@@ -142,6 +142,50 @@ test('errors exit 1: no email and no key, a rejected key, Molted down', async ()
   } finally { await w.cleanup(); }
 });
 
+test('sign-up carries the person\'s name, and the mailbox is renamed to molted-pinger', async () => {
+  const w = await world();
+  try {
+    const a = await runSetup({ email: 'dana.lee@corp.io', name: 'Dana Lee', env: w.env, dataDir: w.dataDir });
+    assert.equal(a.exitCode, 2);
+    assert.equal(w.fake.accountName, 'Dana Lee', 'the account is named after the person');
+    assert.equal(w.fake.mailboxDisplayName, 'molted-pinger', 'alerts still come from molted-pinger');
+    await runSetup({ email: 'dana.lee@corp.io', name: 'Dana Lee', env: w.env, dataDir: w.dataDir });
+    assert.equal(w.fake.requests.filter((r) => r.method === 'PATCH').length, 1, 'renamed once, not on every run');
+  } finally { await w.cleanup(); }
+});
+
+test('without --name the account takes the part of the address before the @, never the tool\'s name', async () => {
+  const w = await world();
+  try {
+    await runSetup({ email: 'dana.lee+ops@corp.io', env: w.env, dataDir: w.dataDir });
+    assert.equal(w.fake.accountName, 'dana.lee');
+    assert.equal(w.fake.mailboxDisplayName, 'molted-pinger');
+  } finally { await w.cleanup(); }
+});
+
+test('a failed rename does not stop setup, and the next run tries again', async () => {
+  const w = await world();
+  try {
+    w.fake.renameFails = true;
+    const a = await runSetup({ email: 'dev@corp.io', env: w.env, dataDir: w.dataDir });
+    assert.equal(a.exitCode, 2, 'still waiting on the person, not an error');
+    assert.equal(w.fake.mailboxDisplayName, 'dev');
+    await runSetup({ email: 'dev@corp.io', env: w.env, dataDir: w.dataDir });
+    assert.equal(w.fake.mailboxDisplayName, 'molted-pinger');
+  } finally { await w.cleanup(); }
+});
+
+test('an existing workspace (MOLTED_API_KEY) is never renamed', async () => {
+  const w = await world();
+  try {
+    w.env.MOLTED_API_KEY = w.fake.seedKey({ plan: 'free' });
+    w.fake.mailboxDisplayName = 'Acme Ops';
+    await runSetup({ email: 'dev@corp.io', name: 'Dev', env: w.env, dataDir: w.dataDir });
+    assert.equal(w.fake.requests.filter((r) => r.method === 'PATCH').length, 0);
+    assert.equal(w.fake.mailboxDisplayName, 'Acme Ops');
+  } finally { await w.cleanup(); }
+});
+
 test('a rate-limited sign-up says wait and retry, and does not send the agent after an API key', async () => {
   const w = await world();
   try {

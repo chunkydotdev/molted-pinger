@@ -37,6 +37,22 @@ interface Credentials {
   email: string;
   createdAt: string;
   claim?: { url: string; expiresAt: string | null };
+  /** Set once the mailbox of a workspace this tool signed up carries the sender name below. */
+  senderNamed?: boolean;
+}
+
+/** What the recipient sees as the sender of an alert. */
+export const SENDER_NAME = 'molted-pinger';
+
+/**
+ * The name for a sign-up. Molted uses it for the account, the workspace and the
+ * welcome email, and after the take-over the account is the developer's own. So
+ * it is their name, or the part of their address before the @, never the tool's.
+ */
+export function accountNameFor(email: string, name: string | undefined): string {
+  const given = (name ?? '').trim();
+  const local = (email.split('@')[0] ?? '').split('+')[0] ?? '';
+  return (given || local || SENDER_NAME).slice(0, 100);
 }
 
 export const HEARTBEAT_KEY = 'daemon_heartbeat';
@@ -87,6 +103,8 @@ function describe(err: unknown): string {
 export interface SetupOptions {
   /** The developer's own address: the account email for sign-up. */
   email?: string;
+  /** The developer's name for the Molted account. Defaults to the part of `email` before the @. */
+  name?: string;
   /** Where the test alert goes. Defaults to `email`. */
   alertTo?: string;
   env: Env;
@@ -114,7 +132,7 @@ async function setupPass(opts: SetupOptions): Promise<{ report: SetupReport; exi
     try {
       // Used for this one sign-up and never stored. The person sets their own password when they take over.
       const password = randomBytes(24).toString('base64url');
-      const cookie = await anon.signUp({ name: 'molted-pinger', email: opts.email, password });
+      const cookie = await anon.signUp({ name: accountNameFor(opts.email, opts.name), email: opts.email, password });
       const apiKey = await anon.createKey(cookie, 'molted-pinger');
       writeCredentials(opts.dataDir, { apiKey, baseUrl, email: opts.email, createdAt: new Date().toISOString() });
       resolved = { apiKey, source: 'file' };
@@ -144,6 +162,24 @@ async function setupPass(opts: SetupOptions): Promise<{ report: SetupReport; exi
       steps.push({ id: 'plan', status: 'error', owner: 'agent', why: `Molted could not be asked. ${describe(err)}`, do: 'Run setup again in a minute.' });
     }
     return finish(client);
+  }
+
+  // A workspace this tool signed up is named after the person, so its mailbox would send as
+  // them. Give the mailbox the tool's name once. Never touch a workspace that came with
+  // MOLTED_API_KEY: its mailbox names are somebody's own. A failure here is not a setup
+  // failure. It is tried again on the next run, unless Molted refused the name itself.
+  if (resolved.source === 'file') {
+    const stored = readCredentials(opts.dataDir);
+    const mailboxId = mailboxFromSetup(setup);
+    if (stored && !stored.senderNamed && mailboxId) {
+      try {
+        await client.renameMailbox(mailboxId, SENDER_NAME);
+        writeCredentials(opts.dataDir, { ...stored, senderNamed: true });
+      } catch (err) {
+        const refused = err instanceof MoltedError && err.status >= 400 && err.status < 500 && err.status !== 429;
+        if (refused) writeCredentials(opts.dataDir, { ...stored, senderNamed: true });
+      }
+    }
   }
 
   if (!setup.readyToSend && setup.steps.find((s) => s.id === 'plan')?.status === 'blocked') {
