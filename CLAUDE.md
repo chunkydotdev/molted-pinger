@@ -21,10 +21,9 @@ what is built, what is verified against production Molted and what is not.
 This file describes rules that stay true; `STATUS.md` describes what is true
 today.
 
-As of v1 (2026-11-27): built and tested against the fake Molted server only.
-Nothing is deployed, nothing is verified against production Molted, the repo
-is private and no real user runs it. That line will go stale. `STATUS.md`
-wins when they disagree.
+The repo is public (since 2026-11-28). Assume strangers run it: a change to
+setup, the config format or the stored data needs a path for people who
+installed yesterday. `STATUS.md` wins when this file and it disagree.
 
 ## Commands
 

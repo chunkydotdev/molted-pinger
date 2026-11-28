@@ -4,8 +4,7 @@ Last updated: 2026-11-28
 
 ## Where it stands
 
-- **Repo:** private, `chunkydotdev/molted-pinger`. Goes public after a fresh
-  agent completes the setup end to end (see the go-public issue).
+- **Repo:** public since 2026-11-28, `chunkydotdev/molted-pinger`.
 - **Built:** v1 as in `docs/design.md`. Config, checker, state machine,
   SQLite store, Molted client, outbox notifier, reply commands, `setup`,
   `doctor`, `run`, `check`, `test-alert`, status page, Dockerfile, compose
