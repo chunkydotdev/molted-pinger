@@ -19,9 +19,17 @@ Last updated: 2026-11-28
   a real address. Agent sign-up, key creation, the take-over email and click,
   Free activation with the stored key, and the test alert request (accepted by
   Molted). `doctor` green apart from the daemon not running.
-- **Not yet verified against production:** the test alert in the inbox, a
-  real incident (down, reminder, recovery) and how its thread looks in a mail
-  client, reply commands, the daemon left running. Every other Molted fact in
+- **Also verified against production (2026-11-28):** a forced incident on a
+  local endpoint. Down after three failed checks, the alert, seven reminders
+  and the recovery all delivered to Gmail in ONE conversation, so the
+  threading headers the pinger builds work there. A second sign-up by a fresh
+  agent that had only `README.md` and `AGENTS.md`, on a reserved-domain
+  address: claim-link path reached, account named after the address, mailbox
+  sender name read back from Molted as `molted-pinger`.
+- **Not yet verified against production:** reply commands (`ack`, `mute`,
+  `unmute`, `status`). No reply registered during the test incident. Also the
+  daemon left running for days, and the half-finished sign-up recovery
+  (sign-in on re-run), which is tested against the fake only. Every other Molted fact in
   `docs/molted-api-notes.md` is still read from source, not observed.
 - **First live run, 2026-11-27:** sign-up was refused with 403 INVALID_ORIGIN.
   The cause was in Molted (chunkydotdev/molted-mail#3187, fixed and deployed

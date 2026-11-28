@@ -30,7 +30,7 @@ Paste this to your coding agent (Claude Code, Cursor, Codex and the like):
 Clone https://github.com/chunkydotdev/molted-pinger and follow its AGENTS.md
 to set up endpoint monitoring for me. My email address is <your address>.
 Watch these URLs: <your URLs>. Use my real address for the sign-up, never an
-invented one. Tell me when you need me to open the email from Molted.
+invented one. Tell me when you need me to do something.
 ```
 
 The agent signs up for Molted with your address, writes the config and starts
@@ -45,7 +45,7 @@ You need Node 24 or newer.
 ```bash
 git clone https://github.com/chunkydotdev/molted-pinger
 cd molted-pinger
-node src/cli.ts setup --email you@your-address.example
+node --env-file-if-exists=.env src/cli.ts setup --email you@your-address.example
 # open the email from Molted, set a password, then run the same command again
 cp pinger.config.example.json pinger.config.json   # edit alertTo and the checks
 node --env-file-if-exists=.env src/cli.ts check    # run every check once
