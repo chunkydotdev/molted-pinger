@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-11-27
+Last updated: 2026-11-28
 
 ## Where it stands
 
@@ -15,9 +15,18 @@ Last updated: 2026-11-27
   image was built once locally and its `--help`, `check`, bind refusal and
   SQLite access as the `node` user were run by hand.
 - **Deployed:** nowhere. No real user runs it.
-- **Verified against production Molted:** nothing. Every Molted fact the code
-  relies on was read from Molted's source or its reference, not observed.
-  They are listed in `docs/molted-api-notes.md`.
+- **Verified against production Molted (2026-11-28):** `setup` end to end for
+  a real address. Agent sign-up, key creation, the take-over email and click,
+  Free activation with the stored key, and the test alert request (accepted by
+  Molted). `doctor` green apart from the daemon not running.
+- **Not yet verified against production:** the test alert in the inbox, a
+  real incident (down, reminder, recovery) and how its thread looks in a mail
+  client, reply commands, the daemon left running. Every other Molted fact in
+  `docs/molted-api-notes.md` is still read from source, not observed.
+- **First live run, 2026-11-27:** sign-up was refused with 403 INVALID_ORIGIN.
+  The cause was in Molted (chunkydotdev/molted-mail#3187, fixed and deployed
+  in b701392), not in the pinger. Sign-up is limited to 3 per hour per IP in a
+  fixed window, and refused attempts count.
 
 ## Premises checked
 
