@@ -1,6 +1,6 @@
 // Idempotent setup, and the read-only doctor. Both print one JSON report.
 // Neither ever prints the API key or the sign-up password.
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { runCheck } from './checker.ts';
@@ -78,6 +78,46 @@ function writeCredentials(dataDir: string, c: Credentials): void {
   chmodSync(path, 0o600);
 }
 
+/**
+ * A sign-up in flight: the address and the random password it used. It exists only between
+ * the sign-up call and the moment the API key is stored, so a run that dies in between can
+ * be finished by the next one. Mode 0600, in the gitignored data directory.
+ */
+interface PendingSignUp {
+  email: string;
+  password: string;
+  createdAt: string;
+}
+
+function pendingPath(dataDir: string): string {
+  return join(dataDir, 'signup-pending.json');
+}
+
+function readPending(dataDir: string): PendingSignUp | null {
+  try {
+    const p = JSON.parse(readFileSync(pendingPath(dataDir), 'utf8')) as PendingSignUp;
+    return typeof p.email === 'string' && typeof p.password === 'string' && p.password ? p : null;
+  } catch {
+    return null;
+  }
+}
+
+function writePending(dataDir: string, p: PendingSignUp): void {
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  const path = pendingPath(dataDir);
+  writeFileSync(path, JSON.stringify(p) + '\n', { mode: 0o600 });
+  chmodSync(path, 0o600);
+}
+
+function clearPending(dataDir: string): void {
+  rmSync(pendingPath(dataDir), { force: true });
+}
+
+/** Molted answered and said no (not a network failure, a rate limit or a server error). */
+function definiteRefusal(err: unknown): boolean {
+  return err instanceof MoltedError && err.status >= 400 && err.status < 500 && err.status !== 429;
+}
+
 /** The key to use: MOLTED_API_KEY wins, then data/credentials.json. */
 export function resolveApiKey(env: Env, dataDir: string): { apiKey: string; source: 'env' | 'file' } | null {
   if (env.MOLTED_API_KEY) return { apiKey: env.MOLTED_API_KEY, source: 'env' };
@@ -129,18 +169,58 @@ async function setupPass(opts: SetupOptions): Promise<{ report: SetupReport; exi
     return finish(null);
   } else {
     const anon = new MoltedClient({ baseUrl });
+    let accountExists = false;
     try {
-      // Used for this one sign-up and never stored. The person sets their own password when they take over.
-      const password = randomBytes(24).toString('base64url');
-      const cookie = await anon.signUp({ name: accountNameFor(opts.email, opts.name ?? opts.env.MOLTED_USER_NAME), email: opts.email, password });
-      const apiKey = await anon.createKey(cookie, 'molted-pinger');
+      const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+      let cookie: string | null = null;
+      // An earlier run may have created the account without getting as far as a key. Its
+      // random password was kept for exactly this, so sign in and carry on.
+      const pending = readPending(opts.dataDir);
+      if (pending && pending.email.toLowerCase() === opts.email.toLowerCase()) {
+        try {
+          cookie = await anon.signIn(pending.email, pending.password);
+          accountExists = true;
+        } catch (err) {
+          // Refused: that sign-up never created an account, or a person has taken it over since.
+          if (!definiteRefusal(err)) throw err;
+          clearPending(opts.dataDir);
+        }
+      }
+      if (!cookie) {
+        // The password is written down before the call: the account can exist on Molted even
+        // when the answer never arrives. It is deleted as soon as the key is stored, and it
+        // stops working when the person takes the account over and sets their own.
+        const password = randomBytes(24).toString('base64url');
+        writePending(opts.dataDir, { email: opts.email, password, createdAt: new Date().toISOString() });
+        try {
+          cookie = await anon.signUp({ name: accountNameFor(opts.email, opts.name ?? opts.env.MOLTED_USER_NAME), email: opts.email, password });
+          accountExists = true;
+        } catch (err) {
+          if (definiteRefusal(err) || (err instanceof MoltedError && err.status === 429)) clearPending(opts.dataDir);
+          throw err;
+        }
+      }
+      let apiKey: string | null = null;
+      for (let attempt = 1; apiKey === null; attempt++) {
+        try {
+          apiKey = await anon.createKey(cookie, 'molted-pinger');
+        } catch (err) {
+          if (attempt >= 3 || definiteRefusal(err)) throw err;
+          await sleep(attempt * 1500);
+        }
+      }
       writeCredentials(opts.dataDir, { apiKey, baseUrl, email: opts.email, createdAt: new Date().toISOString() });
+      clearPending(opts.dataDir);
       resolved = { apiKey, source: 'file' };
       steps.push({ id: 'credentials', status: 'done', owner: 'agent', why: 'Signed up with Molted and stored the key in the data directory (credentials.json, mode 0600).' });
     } catch (err) {
       if (err instanceof MoltedError && err.code === 'SIGNUPS_CLOSED') {
         const url = (err.body as { waitlistUrl?: unknown } | null)?.waitlistUrl;
         steps.push({ id: 'credentials', status: 'blocked', owner: 'human', why: 'Molted sign-ups are paused.', do: `Ask the developer to join the waitlist at ${typeof url === 'string' ? url : 'https://molted.email/signup'}. Run setup again once they have access.` });
+      } else if (accountExists) {
+        steps.push({ id: 'credentials', status: 'error', owner: 'agent', why: `The Molted account for this address exists, but creating its API key failed. ${describe(err)}`, do: 'Run setup again with the same address. It signs in to the account it created and tries the key again. The developer does not need to do anything yet.' });
+      } else if (err instanceof MoltedError && err.status === 0 && readPending(opts.dataDir)) {
+        steps.push({ id: 'credentials', status: 'error', owner: 'agent', why: `Molted could not be reached during sign-up, so it is unknown whether the account was created. ${describe(err)}`, do: 'Run setup again with the same address. It finds out and carries on from there.' });
       } else if (err instanceof MoltedError && err.status === 429) {
         steps.push({ id: 'credentials', status: 'error', owner: 'agent', why: `Molted is rate-limiting sign-ups from here. ${describe(err)}`, do: 'Wait a few minutes and run setup again. Nothing was created.' });
       } else {

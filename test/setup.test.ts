@@ -163,6 +163,68 @@ test('without --name the account takes the part of the address before the @, nev
   } finally { await w.cleanup(); }
 });
 
+const noSleep = async () => {};
+const pendingPath = (dataDir: string) => join(dataDir, 'signup-pending.json');
+
+test('a key call that fails once is retried in the same run', async () => {
+  const w = await world();
+  try {
+    w.fake.keyCreateFails = 1;
+    const a = await runSetup({ email: 'dev@corp.io', env: w.env, dataDir: w.dataDir, sleep: noSleep });
+    assert.equal(a.exitCode, 2, 'signed up, has its key, waits on the person');
+    assert.equal(existsSync(join(w.dataDir, 'credentials.json')), true);
+    assert.equal(existsSync(pendingPath(w.dataDir)), false, 'nothing is kept once the key is stored');
+    assert.equal(w.count('/api/auth/sign-up'), 1);
+  } finally { await w.cleanup(); }
+});
+
+test('a sign-up whose key cannot be made is finished by the next run, not stuck', async () => {
+  const w = await world();
+  try {
+    w.fake.keyCreateFails = 99;
+    const a = await runSetup({ email: 'dev@corp.io', env: w.env, dataDir: w.dataDir, sleep: noSleep });
+    assert.equal(a.exitCode, 1);
+    const s = step(a.report, 'credentials')!;
+    assert.match(s.why, /account/i);
+    assert.match(s.do!, /run setup again/i);
+    assert.doesNotMatch(s.do!, /MOLTED_API_KEY/, 'the way out is a re-run, not a hunt for a key');
+    assert.equal(existsSync(join(w.dataDir, 'credentials.json')), false);
+    assert.equal(statSync(pendingPath(w.dataDir)).mode & 0o777, 0o600);
+    assert.ok(!JSON.stringify(a.report).includes(w.fake.password!), 'the kept password never reaches the output');
+
+    w.fake.keyCreateFails = 0;
+    const b = await runSetup({ email: 'dev@corp.io', env: w.env, dataDir: w.dataDir, sleep: noSleep });
+    assert.equal(b.exitCode, 2, 'the re-run signs in, gets the key and moves on to the hand-over');
+    assert.equal(w.count('/api/auth/sign-up'), 1, 'no second sign-up');
+    assert.equal(existsSync(join(w.dataDir, 'credentials.json')), true);
+    assert.equal(existsSync(pendingPath(w.dataDir)), false);
+  } finally { await w.cleanup(); }
+});
+
+test('a sign-up whose answer was lost is picked up by the next run', async () => {
+  const w = await world();
+  try {
+    w.fake.dropSignUpAnswer = true;
+    const a = await runSetup({ email: 'dev@corp.io', env: w.env, dataDir: w.dataDir, sleep: noSleep });
+    assert.equal(a.exitCode, 1);
+    assert.equal(w.fake.accountEmail, 'dev@corp.io', 'the account exists on Molted');
+    const b = await runSetup({ email: 'dev@corp.io', env: w.env, dataDir: w.dataDir, sleep: noSleep });
+    assert.equal(b.exitCode, 2);
+    assert.equal(w.count('/api/auth/sign-up'), 1);
+    assert.equal(existsSync(pendingPath(w.dataDir)), false);
+  } finally { await w.cleanup(); }
+});
+
+test('a refused sign-up keeps no password behind', async () => {
+  const w = await world();
+  try {
+    w.fake.accountEmail = 'dev@corp.io';
+    const a = await runSetup({ email: 'dev@corp.io', env: w.env, dataDir: w.dataDir, sleep: noSleep });
+    assert.equal(a.exitCode, 1);
+    assert.equal(existsSync(pendingPath(w.dataDir)), false);
+  } finally { await w.cleanup(); }
+});
+
 test('MOLTED_USER_NAME names the account, and --name wins over it', async () => {
   const w = await world();
   const w2 = await world();

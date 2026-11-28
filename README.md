@@ -169,6 +169,9 @@ thread. Anything else in a reply is ignored.
   and is never read. The worst a forged command could do is silence alerts,
   which is why `mute` is capped at 30 days and the page shows mutes.
 - **The Molted key** is in `data/credentials.json` (mode 0600, gitignored).
+  While a sign-up is unfinished, `data/signup-pending.json` (also 0600)
+  holds the one-time password it used, so a re-run can finish it. It is
+  deleted when the key is stored.
   It is an admin key for a workspace that only this monitor uses. Do not
   reuse a key from a workspace that holds other mail.
 - **The page is read-only.** v1 has no config editor, so the page cannot be

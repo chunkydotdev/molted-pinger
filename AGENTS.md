@@ -26,7 +26,8 @@ recovers. Each incident is one email thread. The developer can reply `ack`,
 
 Rules for you:
 
-- Never print, paste or commit the contents of `.env` or
+- Never print, paste or commit the contents of `.env`,
+  `data/signup-pending.json` or
   `data/credentials.json`. You never need to read either file.
 - Endpoint tokens go in `.env` and are referenced from the config as
   `${env:NAME}`. Never write a token into `pinger.config.json`.
@@ -326,6 +327,7 @@ working unless you or the developer opened the hostname.
 |---|---|
 | `Refusing to listen on ... without PINGER_PASSWORD` | Set `PINGER_PASSWORD` in `.env`, or use the default `PINGER_HOST=127.0.0.1` |
 | `Config error. checks[0].headers.Authorization needs the environment variable X` | Add `X=...` to `.env` |
+| `setup` exit 1, "the Molted account for this address exists, but creating its API key failed" | Run the same `setup` command again. It signs in to the account it created and finishes. Do not sign up again and do not ask the developer for anything |
 | `setup` exit 1, "Sign-up failed" | The address may already have a Molted account. Ask the developer for an API key and set `MOLTED_API_KEY` |
 | `doctor` shows `outbox` as `warning` | Emails are waiting. Read the message. A `cooldown` clears itself within minutes |
 | The status page says the daily limit is reached | Alerts are paused until midnight UTC. Raise `limits.maxEmailsPerDay` if the limit is too low |

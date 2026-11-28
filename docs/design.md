@@ -210,8 +210,14 @@ ends, an incident that is still open gets its next reminder.
 1. Credentials. `MOLTED_API_KEY` in the environment means an existing
    workspace: store nothing. Otherwise the key in `data/credentials.json` is
    used if there is one. Otherwise sign up with the developer's address and a
-   random password that is used once and never stored, create an API key and
-   save it to `data/credentials.json` (0600). The sign-up carries
+   random password, create an API key and save it to `data/credentials.json`
+   (0600). The password is kept in `data/signup-pending.json` (0600) from
+   just before the sign-up call until the key is stored, and deleted then.
+   That is what lets the next run finish a sign-up that created the account
+   but lost its answer or failed on the key call: it signs in with the kept
+   password and carries on. The key call is tried three times in one run. A
+   sign-up Molted refuses keeps nothing. The password stops working when the
+   person takes the account over and sets their own. The sign-up carries
    `X-Molted-Client`, as the Molted CLI does, which marks it as an agent.
    The sign-up name is the developer's (`--name`, else `MOLTED_USER_NAME`, default the part of the
    address before the `@`), because Molted uses it for the account, the

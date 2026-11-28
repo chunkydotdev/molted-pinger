@@ -54,7 +54,9 @@ imports carry the `.ts` extension.
 - **A guard gets a test that was seen to fail.** For the bind refusal, the
   auth check, the daily cap, the reply sender check and the env value leak
   check: break the guard, watch its test fail, restore it.
-- **Secrets stay out of git and out of logs.** The Molted API key lives in
+- **Secrets stay out of git and out of logs.** `data/signup-pending.json`
+  holds a one-time sign-up password only while a sign-up is unfinished; treat
+  it like the key. The Molted API key lives in
   `data/credentials.json` (mode 0600, gitignored). Endpoint tokens live in
   `.env` (gitignored) and are referenced from the config as `${env:NAME}`.
   Never print a key, a token or a resolved header value. Never read `.env`

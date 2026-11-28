@@ -90,6 +90,10 @@ export class FakeMolted {
   mailboxDisplayName: string | null = null;
   /** The next rename of the mailbox answers 503. */
   renameFails = false;
+  /** The next N key creations answer 503. */
+  keyCreateFails = 0;
+  /** The sign-up creates the account but the answer is lost (the connection drops). */
+  dropSignUpAnswer = false;
   password: string | null = null;
   sessionCookie: string | null = null;
   keys = new Set<string>();
@@ -230,7 +234,19 @@ export class FakeMolted {
     const path = url.pathname;
 
     if (method === 'POST' && path === '/api/auth/sign-up/email') return this.signUp(res, body);
+    if (method === 'POST' && path === '/api/auth/sign-in/email') {
+      const ok = this.accountEmail && this.password && String(body.email ?? '').toLowerCase() === this.accountEmail.toLowerCase() && body.password === this.password;
+      if (!ok) return this.json(res, 401, { code: 'INVALID_EMAIL_OR_PASSWORD', message: 'Invalid email or password' });
+      this.sessionCookie = `better-auth.session_token=${randomUUID()}`;
+      return this.json(res, 200, { token: null, user: { id: randomUUID(), email: this.accountEmail } }, {
+        'set-cookie': `${this.sessionCookie}; Path=/; HttpOnly; SameSite=Lax`,
+      });
+    }
     if (method === 'POST' && path === '/v1/me/keys') {
+      if (this.keyCreateFails > 0 && this.sessionCookie && (req.headers.cookie ?? '').includes(this.sessionCookie)) {
+        this.keyCreateFails--;
+        return this.json(res, 503, { error: 'service_unavailable' });
+      }
       if (!this.sessionCookie || !(req.headers.cookie ?? '').includes(this.sessionCookie)) {
         return this.json(res, 401, { error: 'unauthorized' });
       }
@@ -311,6 +327,11 @@ export class FakeMolted {
     this.ownerHuman = false;
     this.plan = 'trial';
     this.sessionCookie = `better-auth.session_token=${randomUUID()}`;
+    if (this.dropSignUpAnswer) {
+      this.dropSignUpAnswer = false;
+      res.destroy();
+      return;
+    }
     this.json(res, 200, { token: null, user: { id: randomUUID(), email, name: body.name } }, {
       'set-cookie': `${this.sessionCookie}; Path=/; HttpOnly; SameSite=Lax`,
     });

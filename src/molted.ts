@@ -168,6 +168,14 @@ export class MoltedClient {
     return cookie;
   }
 
+  /** Password sign-in for an account this tool created. Returns the session cookie for createKey. */
+  async signIn(email: string, password: string): Promise<string> {
+    const { setCookie } = await this.call('POST', '/api/auth/sign-in/email', { body: { email, password }, auth: false });
+    const cookie = setCookie.map((c) => c.split(';')[0]!.trim()).filter(Boolean).join('; ');
+    if (!cookie) throw new MoltedError('Molted returned no session cookie from sign-in', 0, null, null);
+    return cookie;
+  }
+
   async createKey(cookie: string, label: string): Promise<string> {
     const { data } = await this.call('POST', '/v1/me/keys', { body: { label }, cookie, auth: false });
     const rawKey = (data as { rawKey?: unknown } | null)?.rawKey;
