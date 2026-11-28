@@ -251,6 +251,15 @@ check's state, last latency, a recent history strip, open incidents, and the
 alerting health (Molted ready, outbox depth, last error, daily cap). It
 reloads itself every 30 seconds.
 
+The page wears Molted's look and says where it comes from: the Molted mark
+beside the name, a headline that states the worst state in words ("1 check is
+down."), black on white with hairline cards, lilac only as light behind the
+headline, and a footer line that it is an open source tool from molted.email
+with a link to the source. It names Molted's fonts first and falls back to
+system fonts. It loads nothing from another host (no fonts, scripts or
+images), and outbound links send no referrer, so the address of a status page
+is never passed on.
+
 - Binds `127.0.0.1` by default (`PINGER_HOST`, `PINGER_PORT`, default 8377).
 - Binding any other address requires `PINGER_PASSWORD`. Without it the
   process refuses to start, before it reads the config or opens a socket.

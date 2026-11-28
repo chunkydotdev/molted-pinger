@@ -79,41 +79,76 @@ function esc(s: unknown): string {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 }
 
+// The page wears Molted's look: black on white, hairline borders, a serif display
+// face, and lilac only as light behind the one thing that matters (the headline).
+// Molted's own fonts (Gambetta, Switzer, JetBrains Mono) are named first and used
+// when the machine has them. Nothing is loaded from another host.
 const CSS = `
-:root { color-scheme: light dark; --bg: #fbfaf8; --fg: #1d1b19; --dim: #6f6a64; --line: #e4e0da; --card: #fff; --ok: #2e8b57; --slow: #c98a12; --down: #c8402f; }
-@media (prefers-color-scheme: dark) { :root { --bg: #151413; --fg: #ece8e2; --dim: #9a948c; --line: #2b2927; --card: #1c1b19; } }
+:root { color-scheme: light; --bg: #fff; --fg: #0a0a0a; --dim: #737373; --line: #e5e5e5; --muted: #f5f5f5; --ok: #1f8a4c; --slow: #b7791f; --down: #c8321f; }
 * { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
-main { max-width: 860px; margin: 0 auto; padding: 32px 20px 64px; }
-h1 { font-size: 20px; margin: 0; letter-spacing: -0.01em; }
-h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--dim); margin: 32px 0 10px; font-weight: 600; }
-header { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
-.dim { color: var(--dim); } .mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13px; }
-.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin-bottom: 10px; }
+html, body { margin: 0; }
+body { background: var(--bg); color: var(--fg); overflow-x: clip; font: 15px/1.55 "Switzer", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; }
+a { color: inherit; text-underline-offset: 3px; }
+main { max-width: 820px; margin: 0 auto; padding: 28px 20px 56px; }
+.display { font-family: "Gambetta", "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif; font-weight: 500; letter-spacing: -0.02em; }
+.mono { font-family: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace; font-size: 12.5px; }
+.dim { color: var(--dim); }
+.top { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.brand { display: inline-flex; align-items: center; gap: 10px; text-decoration: none; font-weight: 600; letter-spacing: -0.01em; }
+.brand svg { width: 26px; height: 26px; display: block; }
+.oss { text-decoration: none; border: 1px solid var(--line); border-radius: 999px; padding: 4px 12px; font-size: 13px; color: var(--dim); white-space: nowrap; }
+.oss:hover { color: var(--fg); border-color: var(--fg); }
+.hero { position: relative; isolation: isolate; padding: 72px 0 44px; }
+.hero::before { content: ""; position: absolute; inset: -10px -90px -30px -90px; z-index: -1; pointer-events: none; filter: blur(44px);
+  background: radial-gradient(42% 52% at 24% 46%, rgba(177, 150, 255, 0.5), rgba(177, 150, 255, 0) 72%), radial-gradient(30% 40% at 52% 26%, rgba(232, 221, 255, 0.85), rgba(232, 221, 255, 0) 70%), radial-gradient(36% 46% at 76% 62%, rgba(205, 186, 255, 0.55), rgba(205, 186, 255, 0) 72%); }
+.eyebrow { margin: 0 0 14px; color: var(--dim); text-transform: uppercase; letter-spacing: 0.1em; font-size: 11.5px; }
+h1 { margin: 0; font-size: clamp(38px, 7vw, 60px); line-height: 1.04; }
+.sub { margin: 16px 0 0; color: var(--dim); max-width: 56ch; }
+h2 { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.1em; color: var(--dim); margin: 34px 0 10px; font-weight: 500; }
+.card { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; margin-bottom: 8px; }
 .row { display: flex; justify-content: space-between; gap: 12px; align-items: center; flex-wrap: wrap; }
 .name { font-weight: 600; } .url { word-break: break-all; }
-.pill { display: inline-block; padding: 1px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; color: #fff; text-transform: uppercase; letter-spacing: 0.04em; }
-.up, .ok { background: var(--ok); } .slow { background: var(--slow); } .down, .fail { background: var(--down); }
-.strip { display: flex; gap: 2px; margin-top: 10px; height: 18px; } .strip i { flex: 1; max-width: 12px; border-radius: 2px; opacity: 0.85; }
-.note { border-left: 3px solid var(--slow); } .bad { border-left: 3px solid var(--down); } .good { border-left: 3px solid var(--ok); }
+.state { display: inline-flex; align-items: center; gap: 7px; text-transform: uppercase; letter-spacing: 0.08em; font-size: 11.5px; font-weight: 500; white-space: nowrap; }
+.state::before, .mark::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--dim); flex: none; }
+.state.up::before, .mark.good::before { background: var(--ok); } .state.slow::before, .mark.note::before { background: var(--slow); } .state.down::before, .mark.bad::before { background: var(--down); }
+.mark { display: flex; align-items: baseline; gap: 10px; } .mark::before { position: relative; top: -1px; }
+.mark > div { flex: 1; min-width: 0; }
+.strip { display: flex; gap: 2px; margin-top: 12px; height: 16px; } .strip i { flex: 1; max-width: 10px; border-radius: 2px; background: #d9d9d9; }
+.strip .slow { background: var(--slow); } .strip .fail { background: var(--down); }
 ul { margin: 0; padding-left: 18px; }
+footer { margin-top: 56px; padding-top: 20px; border-top: 1px solid var(--line); display: flex; gap: 12px; align-items: flex-start; color: var(--dim); font-size: 13.5px; }
+footer svg { width: 20px; height: 20px; flex: none; margin-top: 1px; color: var(--fg); }
+footer a { color: var(--fg); }
 `;
+
+/** The Molted mark: a circle with the envelope cut out of it. */
+const LOGO = '<svg viewBox="0 0 512 512" role="img" aria-label="Molted"><circle cx="256" cy="256" r="256" fill="currentColor"/><path d="M106 156L256.5 356H106Z M406 156V356H256.5Z" fill="#fff"/></svg>';
+const MOLTED_URL = 'https://molted.email/?ref=molted-pinger';
+const REPO_URL = 'https://github.com/chunkydotdev/molted-pinger';
+// No referrer: the address of somebody's status page is not ours to hand to another site.
+const EXT = 'target="_blank" rel="noreferrer noopener"';
+
+function countPhrase(n: number, state: string): string {
+  return `${n} check${n === 1 ? ' is' : 's are'} ${state}`;
+}
 
 export function renderPage(s: StatusReport): string {
   const a = s.alerting;
-  const worst = s.checks.some((c) => c.status === 'down') ? 'down' : s.checks.some((c) => c.status === 'slow') ? 'slow' : 'up';
+  const down = s.checks.filter((c) => c.status === 'down').length;
+  const slow = s.checks.filter((c) => c.status === 'slow').length;
+  const headline = down > 0 ? countPhrase(down, 'down') : slow > 0 ? countPhrase(slow, 'slow') : 'Everything is up';
   const checks = s.checks.map((c) => `
     <div class="card">
       <div class="row">
         <div><span class="name">${esc(c.name)}</span> <span class="dim mono url">${esc(c.url)}</span></div>
-        <div>${c.mutedUntil ? `<span class="dim">muted until ${esc(c.mutedUntil.slice(0, 16).replace('T', ' '))} UTC</span> ` : ''}<span class="pill ${esc(c.status)}">${esc(c.status)}</span></div>
+        <div class="row">${c.mutedUntil ? `<span class="dim">muted until ${esc(c.mutedUntil.slice(0, 16).replace('T', ' '))} UTC</span>` : ''}<span class="state mono ${esc(c.status)}">${esc(c.status)}</span></div>
       </div>
       <div class="dim mono">${c.lastCheckedAt ? `${esc(c.lastReason)}, ${esc(c.lastLatencyMs)} ms, checked ${esc(c.lastCheckedAt.slice(11, 19))} UTC` : 'not checked yet'}</div>
       <div class="strip" title="Recent checks, oldest first">${c.history.map((h) => `<i class="${esc(h)}"></i>`).join('')}</div>
     </div>`).join('');
   const incidents = s.incidents.length === 0
-    ? '<div class="card good">No open incidents.</div>'
-    : s.incidents.map((i) => `<div class="card bad"><div class="row"><div><span class="name">${esc(i.checkName)}</span> is ${esc(i.kind)} since ${esc(i.openedAt.slice(0, 16).replace('T', ' '))} UTC</div><div class="dim mono">#${esc(i.ref)}${i.acknowledged ? ', acknowledged' : ''}</div></div></div>`).join('');
+    ? '<div class="card mark good"><div>No open incidents.</div></div>'
+    : s.incidents.map((i) => `<div class="card mark ${i.kind === 'slow' ? 'note' : 'bad'}"><div class="row"><div><span class="name">${esc(i.checkName)}</span> is ${esc(i.kind)} since ${esc(i.openedAt.slice(0, 16).replace('T', ' '))} UTC</div><div class="dim mono">#${esc(i.ref)}${i.acknowledged ? ', acknowledged' : ''}</div></div></div>`).join('');
   const notes: string[] = [];
   if (a.moltedReady === false) notes.push(`Molted is not ready to send. ${esc(a.moltedWhy ?? '')}`);
   if (a.moltedReady === null) notes.push('Molted has not been checked yet.');
@@ -121,18 +156,23 @@ export function renderPage(s: StatusReport): string {
   if (a.lastError) notes.push(`Last send problem at ${esc(a.lastError.at.slice(0, 16).replace('T', ' '))} UTC. ${esc(a.lastError.message)}`);
   if (a.capReached) notes.push(`The daily limit of ${a.maxEmailsPerDay} emails is reached. Alerts are paused until midnight UTC.`);
   const healthy = notes.length === 0;
-  const alerting = `<div class="card ${healthy ? 'good' : 'bad'}">
+  const alerting = `<div class="card mark ${healthy ? 'good' : 'bad'}"><div>
       <div>${healthy ? 'Alerting works. Molted is ready and nothing is waiting.' : `<ul>${notes.map((n) => `<li>${n}</li>`).join('')}</ul>`}</div>
       <div class="dim mono">${a.sentToday} of ${a.maxEmailsPerDay} emails sent today${a.lastSentAt ? `, last one at ${esc(a.lastSentAt.slice(0, 16).replace('T', ' '))} UTC` : ''}</div>
-    </div>`;
+    </div></div>`;
+  const watched = `${s.checks.length} check${s.checks.length === 1 ? '' : 's'} watched`;
+  const open = s.incidents.length === 0 ? 'no open incidents' : `${s.incidents.length} open incident${s.incidents.length === 1 ? '' : 's'}`;
+  const sub = `${watched}, ${open}. ${healthy ? 'Alerts go out by email.' : 'Alerting needs attention, see below.'}`;
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="refresh" content="30"><meta name="robots" content="noindex"><title>molted-pinger</title><style>${CSS}</style></head>
+<meta http-equiv="refresh" content="30"><meta name="robots" content="noindex"><meta name="referrer" content="no-referrer"><title>${esc(headline)} · molted-pinger</title><style>${CSS}</style></head>
 <body><main>
-<header><h1>molted-pinger <span class="pill ${worst}">${worst === 'up' ? 'all up' : worst}</span></h1><span class="dim mono">${esc(s.generatedAt.slice(0, 19).replace('T', ' '))} UTC</span></header>
+<nav class="top"><a class="brand" href="${MOLTED_URL}" ${EXT}>${LOGO}<span>molted-pinger</span></a><a class="oss" href="${REPO_URL}" ${EXT}>Open source</a></nav>
+<section class="hero"><p class="eyebrow mono">Status at ${esc(s.generatedAt.slice(0, 19).replace('T', ' '))} UTC</p><h1 class="display">${esc(headline)}.</h1><p class="sub">${sub}</p></section>
 <h2>Checks</h2>${checks}
 <h2>Open incidents</h2>${incidents}
 <h2>Alerting</h2>${alerting}
+<footer>${LOGO}<div>molted-pinger is an open source tool from <a href="${MOLTED_URL}" ${EXT}>molted.email</a>, email for AI agents. The alerts for these checks are sent with Molted. <a href="${REPO_URL}" ${EXT}>Source on GitHub</a>.</div></footer>
 </main></body></html>`;
 }
 

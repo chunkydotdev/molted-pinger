@@ -98,3 +98,37 @@ test('the page shows alerting trouble', async () => {
     assert.match(html, /Sends are blocked/);
   } finally { await s.close(); }
 });
+
+test('the page carries the Molted mark and says it is an open source molted.email tool', async () => {
+  const s = await startServer({ host: '127.0.0.1', port: 0, password: undefined, status: () => status() });
+  try {
+    const html = await (await fetch(`${s.url}/`)).text();
+    assert.match(html, /<svg[^>]*aria-label="Molted"/, 'the logo mark is inline');
+    assert.match(html, /open source/i);
+    assert.match(html, /<a[^>]+href="https:\/\/molted\.email\/?[^"]*"[^>]*rel="noreferrer noopener"/, 'links to molted.email without leaking the page URL');
+    assert.match(html, /<a[^>]+href="https:\/\/github\.com\/chunkydotdev\/molted-pinger"[^>]*rel="noreferrer noopener"/);
+  } finally { await s.close(); }
+});
+
+test('the page loads nothing from another host', async () => {
+  const s = await startServer({ host: '127.0.0.1', port: 0, password: undefined, status: () => status() });
+  try {
+    const html = await (await fetch(`${s.url}/`)).text();
+    assert.doesNotMatch(html, /\ssrc\s*=/i, 'no scripts, images or frames');
+    assert.doesNotMatch(html, /@import|url\(\s*["']?(https?:)?\/\//i, 'no remote styles or fonts');
+    assert.doesNotMatch(html, /<link\b/i);
+    assert.doesNotMatch(html, /<script\b/i);
+  } finally { await s.close(); }
+});
+
+test('the headline says what is wrong in words', async () => {
+  const down = await startServer({ host: '127.0.0.1', port: 0, password: undefined, status: () => status() });
+  const st = status();
+  st.checks[0]!.status = 'up';
+  st.incidents = [];
+  const up = await startServer({ host: '127.0.0.1', port: 0, password: undefined, status: () => st });
+  try {
+    assert.match(await (await fetch(`${down.url}/`)).text(), /<h1[^>]*>[^<]*1 check is down/);
+    assert.match(await (await fetch(`${up.url}/`)).text(), /<h1[^>]*>[^<]*Everything is up/);
+  } finally { await down.close(); await up.close(); }
+});
