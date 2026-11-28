@@ -1,0 +1,7 @@
+# Secrets scan config. Run: gitleaks git . --redact
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Made-up tokens the leak tests plant, to prove resolved values never reach logs, emails or the page"
+paths = ['''^test/leak\.test\.ts$''']

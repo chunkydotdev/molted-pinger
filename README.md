@@ -7,9 +7,10 @@ can answer it. Reply `ack` to stop reminders, or `mute 2h` to silence a check.
 
 Your coding agent can set it up for you. You click one link in an email.
 
-> **Status:** v1 is built and tested against a local fake of Molted. It has
-> not run against production Molted yet. See `STATUS.md` before you rely on
-> it.
+> **Status:** early. `STATUS.md` lists what has been verified against
+> production Molted and what has not. Read it before you rely on this.
+
+![The status page with one check down, one slow and one up](docs/status-page.png)
 
 ## What you get
 
@@ -139,6 +140,39 @@ npm start                                          run the monitor
 `setup` and `doctor` exit 0 when ready, 2 when a person has to do something
 and 1 on an error.
 
+## What an alert looks like
+
+Plain text, from `molted-pinger`, in one thread per incident.
+
+```text
+Subject: [down] API health #a1b2c3
+
+API health is down.
+
+The last check said status 500.
+
+It started at 2026-11-28 09:18 UTC.
+
+Checked URL https://api.example.com/health
+
+Last results, times in UTC.
+  09:18:03  ok         9 ms  status 200
+  09:18:14  fail       3 ms  status 500
+  09:18:24  fail       4 ms  status 500
+  09:18:34  fail       5 ms  status 500
+
+Reply to this email with one command on the first line.
+  ack        stop reminders for this incident
+  mute 2h    no emails for this check for 2 hours (m, h or d)
+  unmute     undo a mute
+  status     the state of every check
+
+Incident a1b2c3. Sent by molted-pinger.
+```
+
+Reminders ("still down") and the recovery arrive as replies in the same
+thread.
+
 ## Reply commands
 
 Reply to any alert email. The command has to be the first line of your reply.
@@ -169,11 +203,11 @@ thread. Anything else in a reply is ignored.
   and is never read. The worst a forged command could do is silence alerts,
   which is why `mute` is capped at 30 days and the page shows mutes.
 - **The Molted key** is in `data/credentials.json` (mode 0600, gitignored).
+  It is an admin key for a workspace that only this monitor uses. Do not
+  reuse a key from a workspace that holds other mail.
   While a sign-up is unfinished, `data/signup-pending.json` (also 0600)
   holds the one-time password it used, so a re-run can finish it. It is
   deleted when the key is stored.
-  It is an admin key for a workspace that only this monitor uses. Do not
-  reuse a key from a workspace that holds other mail.
 - **The page is read-only.** v1 has no config editor, so the page cannot be
   used to make the server request a URL of someone's choosing.
 - The agent that sets this up runs the checks you give it. A URL inside your
@@ -222,7 +256,7 @@ npm test             # node:test, no network, against the fake Molted server
 npm run typecheck
 ```
 
-Rules for contributors and agents are in `CLAUDE.md`. The design is in
+How to contribute is in `CONTRIBUTING.md`. Rules for contributors and agents are in `CLAUDE.md`. The design is in
 `docs/design.md`, and what is known about Molted's API is in
 `docs/molted-api-notes.md`.
 
