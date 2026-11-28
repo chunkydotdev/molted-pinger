@@ -8,7 +8,7 @@ import { log } from './log.ts';
 import { MoltedClient, MoltedError, VERSION, resolveBaseUrl } from './molted.ts';
 import { Notifier } from './notifier.ts';
 import { ReplyPoller } from './replies.ts';
-import { BindRefusedError, assertBindAllowed, buildStatus, startServer } from './server.ts';
+import { STARTED_KEY, BindRefusedError, assertBindAllowed, buildStatus, startServer } from './server.ts';
 import { HEARTBEAT_KEY, resolveApiKey, runDoctor, runSetup } from './setup.ts';
 import { Store } from './store.ts';
 
@@ -175,6 +175,7 @@ async function cmdRun(): Promise<number> {
   const poller = new ReplyPoller({ config, store, molted, notifier });
   monitor.closeOrphans();
 
+  store.setMeta(STARTED_KEY, Date.now());
   const server = await startServer({ host, port, password, status: () => buildStatus({ config, store, now: Date.now() }) });
   log('started', { url: server.url, checks: config.checks.length, auth: password ? 'basic' : 'none (loopback only)' });
 

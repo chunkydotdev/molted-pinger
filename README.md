@@ -19,7 +19,9 @@ Your coding agent can set it up for you. You click one link in an email.
 - One email thread per incident. It opens, escalates from slow to down,
   reminds you and closes with the total duration.
 - Reply commands in that thread: `ack`, `mute 2h`, `unmute`, `status`.
-- A status page and a JSON API on your own machine.
+- A status page and a JSON API on your own machine, with uptime and typical
+  response time per check, recent incidents, and a warning when a check has
+  stopped producing results.
 - One Node process and one SQLite file. No dependencies to install, no build.
 
 ## Quickstart with an agent (60 seconds of your time)
@@ -239,7 +241,8 @@ needs no host port, and plain `docker compose up -d` stays as it was.
 - **Not a hosted service.** It runs where you run it. If that machine is
   down, nothing alerts you. Run it somewhere other than the thing it watches.
 - **Not an uptime SLA tool.** One location, one process, no public status
-  page, no history beyond a week of results.
+  page, no history beyond a week of results. The uptime figures on the page
+  are what this one monitor saw, nothing more.
 - **Not a pager.** It sends email, to one address. No SMS, no on-call
   rotation, no escalation to a second person.
 - **Not a general check runner.** HTTP and HTTPS only in v1. No TCP, DNS,

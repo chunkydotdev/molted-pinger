@@ -265,6 +265,30 @@ check's state, last latency, a recent history strip, open incidents, and the
 alerting health (Molted ready, outbox depth, last error, daily cap). It
 reloads itself every 30 seconds.
 
+Three things on the page exist so it cannot mislead:
+
+- **Stale data.** A check with no result for longer than three intervals (or
+  one interval plus its timeout plus 30 seconds, whichever is longer) is
+  shown as "no fresh result" with how long it has been and what it was when
+  last seen. After a start, the same grace runs from the start time. The
+  headline never says "Everything is up" while a check is stale: what is
+  known to be down comes first, then what is not known. How this was driven
+  to fail: with the rule switched off, the two stale tests fail. What it does
+  not cover: a dead process serves no page at all, so this catches a stuck
+  scheduler or a stuck check, not a stopped monitor. Watch `/healthz` from
+  outside for that.
+- **Recent incidents.** Incidents closed in the last 7 days, newest first,
+  ten at most, each with how long it lasted.
+- **Uptime and typical response time** per check for the last 24 hours and
+  7 days. Uptime is the share of results that were not failures (slow counts
+  as up). Typical is the median latency of answers that came back as
+  expected. A window that is not full says how much data it has ("over 5
+  hours of data"), and a check with no results shows no figure at all, never
+  100%. Results are kept for 7 days.
+
+The same fields are in `/api/status` (`stale`, `staleMinutes`, `uptime`,
+`recentIncidents`).
+
 The page wears Molted's look and says where it comes from: the Molted mark
 beside the name, a headline that states the worst state in words ("1 check is
 down."), black on white with hairline cards, lilac only as light behind the

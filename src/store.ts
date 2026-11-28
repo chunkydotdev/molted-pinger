@@ -181,6 +181,23 @@ export class Store {
     return rows.map((r) => ({ at: r.at as number, result: r.result as StoredResult['result'], latencyMs: r.latency_ms as number, reason: r.reason as string }));
   }
 
+  /**
+   * Counts for the uptime figures since `since`. `typicalMs` is the median latency of the
+   * answers that came back as expected (ok or slow), null when there were none.
+   */
+  resultStats(checkId: string, since: number): { total: number; fails: number; oldestAt: number | null; typicalMs: number | null } {
+    const r = this.db.prepare("SELECT COUNT(*) AS total, COALESCE(SUM(result = 'fail'), 0) AS fails, MIN(at) AS oldest FROM results WHERE check_id = ? AND at >= ?").get(checkId, since) as Row;
+    const total = Number(r.total);
+    const fails = Number(r.fails);
+    const good = total - fails;
+    let typicalMs: number | null = null;
+    if (good > 0) {
+      const m = this.db.prepare("SELECT latency_ms FROM results WHERE check_id = ? AND at >= ? AND result != 'fail' ORDER BY latency_ms LIMIT 1 OFFSET ?").get(checkId, since, Math.floor((good - 1) / 2)) as Row | undefined;
+      typicalMs = m ? Number(m.latency_ms) : null;
+    }
+    return { total, fails, oldestAt: r.oldest === null || r.oldest === undefined ? null : Number(r.oldest), typicalMs };
+  }
+
   pruneResults(olderThan: number): void {
     this.db.prepare('DELETE FROM results WHERE at < ?').run(olderThan);
   }
@@ -206,6 +223,11 @@ export class Store {
 
   openIncidents(): Incident[] {
     return (this.db.prepare('SELECT * FROM incidents WHERE closed_at IS NULL ORDER BY id').all() as Row[]).map(toIncident);
+  }
+
+  /** Closed incidents, newest first. */
+  closedIncidents(closedAfter: number, limit: number): Incident[] {
+    return (this.db.prepare('SELECT * FROM incidents WHERE closed_at IS NOT NULL AND closed_at > ? ORDER BY closed_at DESC, id DESC LIMIT ?').all(closedAfter, limit) as Row[]).map(toIncident);
   }
 
   /** Open incidents, and ones closed after `closedAfter`, that have a thread to read. */
