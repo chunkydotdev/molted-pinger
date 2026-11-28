@@ -26,10 +26,16 @@ Last updated: 2026-11-28
   agent that had only `README.md` and `AGENTS.md`, on a reserved-domain
   address: claim-link path reached, account named after the address, mailbox
   sender name read back from Molted as `molted-pinger`.
-- **Not yet verified against production:** reply commands (`ack`, `mute`,
-  `unmute`, `status`). No reply registered during the test incident. Also the
-  daemon left running for days, and the half-finished sign-up recovery
-  (sign-in on re-run), which is tested against the fake only. Every other Molted fact in
+- **Reply commands verified against production (2026-11-28):** `ack`,
+  `status`, `mute 30m` and `unmute`, each sent as a Gmail reply in the
+  incident thread, read within a minute and confirmed in the thread. The
+  recovery during the mute sent no email. `unmute` was read after the
+  incident had closed. The first `ack` was ignored: Molted flags a reply that
+  quotes the alert as low injection risk, and the filter refused any flag.
+  Fixed in c763aba (chunkydotdev/molted-mail#3206 for the cause).
+- **Not yet verified against production:** the daemon left running for days,
+  and the half-finished sign-up recovery (sign-in on re-run), which is tested
+  against the fake only. Every other Molted fact in
   `docs/molted-api-notes.md` is still read from source, not observed.
 - **First live run, 2026-11-27:** sign-up was refused with 403 INVALID_ORIGIN.
   The cause was in Molted (chunkydotdev/molted-mail#3187, fixed and deployed
