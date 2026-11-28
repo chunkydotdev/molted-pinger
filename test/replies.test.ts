@@ -77,6 +77,33 @@ test('the sender must be alertTo', async () => {
   } finally { await h.cleanup(); }
 });
 
+test('a reply Molted marks as low injection risk is still a command (the quoted alert trips that flag)', async () => {
+  const { h, inc, threadId } = await openIncident();
+  try {
+    h.fake.addInbound(threadId, { from: 'dev@example.com', text: 'ack\n\nOn Sat, 28 Nov 2026 at 14:28, molted-pinger wrote:\n> Reply to this email with one command on the first line.', injectionRisk: 'low' });
+    assert.equal(await h.poller.poll(), 1);
+    assert.ok(h.store.getIncident(inc.id)!.ackedAt);
+  } finally { await h.cleanup(); }
+});
+
+test('authenticity flags, unknown flags, a DMARC fail and high injection risk are all ignored', async () => {
+  for (const bad of [
+    { flags: ['possible_spoofed_reply'], injectionRisk: 'none' },
+    { flags: ['thread_anomaly'], injectionRisk: 'none' },
+    { flags: ['reply_to_domain_mismatch'], injectionRisk: 'none' },
+    { flags: ['some_flag_from_the_future'], injectionRisk: 'none' },
+    { injectionRisk: 'none', dmarc: 'fail' },
+    { injectionRisk: 'high' },
+  ]) {
+    const { h, inc, threadId } = await openIncident();
+    try {
+      h.fake.addInbound(threadId, { from: 'dev@example.com', text: 'ack', ...bad });
+      assert.equal(await h.poller.poll(), 0, JSON.stringify(bad));
+      assert.equal(h.store.getIncident(inc.id)!.ackedAt ?? null, null, JSON.stringify(bad));
+    } finally { await h.cleanup(); }
+  }
+});
+
 test('flagged messages are ignored even from alertTo', async () => {
   const { h, inc, threadId } = await openIncident();
   try {

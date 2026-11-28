@@ -81,7 +81,7 @@ export interface ThreadItem {
 export interface EnvelopedMessage {
   metadata: { id: string; direction: string; fromEmail: string | null; messageIdHeader: string | null; createdAt: string };
   untrustedContent: { bodyText: string | null };
-  agentGuidance: { injectionRisk: string | null; recommendedIsolation?: boolean; flags: string[] };
+  agentGuidance: { injectionRisk: string | null; recommendedIsolation?: boolean; flags: string[]; emailAuth?: { spf?: string; dkim?: string; dmarc?: string } | null };
 }
 export interface ThreadAnswer {
   thread: ThreadItem;

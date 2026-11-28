@@ -58,13 +58,30 @@ export class ReplyPoller {
     this.now = opts.now ?? Date.now;
   }
 
-  /** Is this inbound message one we act on? Everything about it must be clean. */
-  private trusted(m: EnvelopedMessage): boolean {
-    if (bareAddress(m.metadata.fromEmail) !== this.config.alertTo.toLowerCase()) return false;
+  /**
+   * Is this inbound message one we act on? Returns why not, or null when it is.
+   *
+   * What matters is who sent it. Every flag about that (a possible spoof, a new
+   * address in the thread, a redirected Reply-To) refuses the message, and so
+   * does a flag this code has never heard of, a DMARC fail, or Molted's advice
+   * to isolate it.
+   *
+   * The one flag that is let through is `injection_risk` below "high". Molted
+   * sets it on an honest reply too, because the quoted alert lists the reply
+   * commands and reads like instructions (seen live 2026-11-28 on a plain
+   * "ack": risk "low", DMARC pass). It warns a model not to obey the text. This
+   * code obeys nothing in the text: it matches the first line against a fixed
+   * grammar, so the warning has nothing to protect here.
+   */
+  private refusal(m: EnvelopedMessage): string | null {
+    if (bareAddress(m.metadata.fromEmail) !== this.config.alertTo.toLowerCase()) return 'sender is not alertTo';
     const g = m.agentGuidance;
-    if (!g || !Array.isArray(g.flags) || g.flags.length > 0) return false;
-    if (g.recommendedIsolation === true || g.injectionRisk === 'medium' || g.injectionRisk === 'high') return false;
-    return true;
+    if (!g || !Array.isArray(g.flags)) return 'no guidance from Molted';
+    const other = g.flags.filter((x) => x !== 'injection_risk');
+    if (other.length > 0) return `flagged ${other.join(', ').slice(0, 80)}`;
+    if (g.recommendedIsolation === true || g.injectionRisk === 'high') return 'high injection risk';
+    if (g.emailAuth && g.emailAuth.dmarc === 'fail') return 'DMARC fail';
+    return null;
   }
 
   private statusText(): string {
@@ -116,8 +133,9 @@ export class ReplyPoller {
         if (typeof id !== 'string' || m.metadata.direction !== 'inbound') continue;
         if (this.store.isProcessed(id)) continue;
         this.store.markProcessed(id, now);
-        if (!this.trusted(m)) {
-          log('reply_ignored', { incident: incident.ref, why: 'sender or flags' });
+        const refused = this.refusal(m);
+        if (refused) {
+          log('reply_ignored', { incident: incident.ref, why: refused });
           continue;
         }
         const cmd = parseCommand(m.untrustedContent?.bodyText);

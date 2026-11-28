@@ -20,6 +20,7 @@ export interface FakeMessage {
   createdAt: string;
   flags: string[];
   injectionRisk: string | null;
+  dmarc?: string;
   headers?: Record<string, string>;
 }
 
@@ -132,7 +133,7 @@ export class FakeMolted {
   }
 
   /** An inbound message that joined a thread (by Message-ID, or From plus a DMARC pass). */
-  addInbound(threadId: string, m: { from: string; text: string; flags?: string[]; injectionRisk?: string; subject?: string }): FakeMessage {
+  addInbound(threadId: string, m: { from: string; text: string; flags?: string[]; injectionRisk?: string; subject?: string; dmarc?: string }): FakeMessage {
     const t = this.threads.get(threadId);
     if (!t) throw new Error(`no thread ${threadId}`);
     const msg: FakeMessage = {
@@ -146,8 +147,12 @@ export class FakeMolted {
       bodyHtml: null,
       messageIdHeader: `<${randomUUID()}@mail.example>`,
       createdAt: new Date(this.now()).toISOString(),
-      flags: m.flags ?? [],
+      // Seen live 2026-11-28: a plain "ack" reply that quotes the alert (which lists the
+      // reply commands) comes back with injectionRisk "low" AND the flag "injection_risk".
+      // A reply with nothing instruction-like in it has risk "none" and no flag.
+      flags: [...(m.flags ?? []), ...((m.injectionRisk ?? 'low') !== 'none' ? ['injection_risk'] : [])],
       injectionRisk: m.injectionRisk ?? 'low',
+      dmarc: m.dmarc ?? 'pass',
     };
     t.messages.push(msg);
     t.status = 'open';
@@ -566,7 +571,9 @@ export class FakeMolted {
         untrustedContent: { bodyText: m.bodyText, bodyHtml: m.bodyHtml, sanitizationExpected: true },
         agentGuidance: {
           injectionRisk: m.injectionRisk, contentTrust: m.direction === 'inbound' ? 'untrusted' : 'tenant',
-          recommendedIsolation: m.injectionRisk === 'high' || m.injectionRisk === 'medium', flags: m.flags,
+          recommendedIsolation: m.injectionRisk === 'high', flags: m.flags,
+          emailAuth: m.direction === 'inbound' ? { spf: 'pass', dkim: 'pass', dmarc: m.dmarc ?? 'pass' } : undefined,
+          safety: { verdict: 'clean', action: 'deliver', signals: [] },
         },
         attachments: [],
       })),
