@@ -213,7 +213,7 @@ ends, an incident that is still open gets its next reminder.
    random password that is used once and never stored, create an API key and
    save it to `data/credentials.json` (0600). The sign-up carries
    `X-Molted-Client`, as the Molted CLI does, which marks it as an agent.
-   The sign-up name is the developer's (`--name`, default the part of the
+   The sign-up name is the developer's (`--name`, else `MOLTED_USER_NAME`, default the part of the
    address before the `@`), because Molted uses it for the account, the
    workspace and the welcome email, and the account becomes the developer's
    own. The mailbox of a workspace this tool signed up is then renamed once

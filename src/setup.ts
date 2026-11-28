@@ -132,7 +132,7 @@ async function setupPass(opts: SetupOptions): Promise<{ report: SetupReport; exi
     try {
       // Used for this one sign-up and never stored. The person sets their own password when they take over.
       const password = randomBytes(24).toString('base64url');
-      const cookie = await anon.signUp({ name: accountNameFor(opts.email, opts.name), email: opts.email, password });
+      const cookie = await anon.signUp({ name: accountNameFor(opts.email, opts.name ?? opts.env.MOLTED_USER_NAME), email: opts.email, password });
       const apiKey = await anon.createKey(cookie, 'molted-pinger');
       writeCredentials(opts.dataDir, { apiKey, baseUrl, email: opts.email, createdAt: new Date().toISOString() });
       resolved = { apiKey, source: 'file' };

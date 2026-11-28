@@ -30,6 +30,7 @@ Exit codes for setup and doctor: 0 ready, 2 waiting on a person, 1 error.
 
 Environment
   MOLTED_API_KEY     Use an existing Molted workspace instead of signing up.
+  MOLTED_USER_NAME   The developer's full name for the Molted account at sign-up. --name wins.
   PINGER_CONFIG      Config file. Default ./pinger.config.json
   PINGER_DATA_DIR    Database and credentials. Default ./data
   PINGER_HOST        Bind address. Default 127.0.0.1

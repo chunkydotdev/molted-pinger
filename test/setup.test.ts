@@ -163,6 +163,19 @@ test('without --name the account takes the part of the address before the @, nev
   } finally { await w.cleanup(); }
 });
 
+test('MOLTED_USER_NAME names the account, and --name wins over it', async () => {
+  const w = await world();
+  const w2 = await world();
+  try {
+    w.env.MOLTED_USER_NAME = 'Dana Lee';
+    await runSetup({ email: 'dl@corp.io', env: w.env, dataDir: w.dataDir });
+    assert.equal(w.fake.accountName, 'Dana Lee');
+    w2.env.MOLTED_USER_NAME = 'Dana Lee';
+    await runSetup({ email: 'dl@corp.io', name: 'D. Lee', env: w2.env, dataDir: w2.dataDir });
+    assert.equal(w2.fake.accountName, 'D. Lee');
+  } finally { await w.cleanup(); await w2.cleanup(); }
+});
+
 test('a failed rename does not stop setup, and the next run tries again', async () => {
   const w = await world();
   try {

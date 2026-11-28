@@ -62,8 +62,8 @@ node --env-file-if-exists=.env src/cli.ts setup --email DEVELOPER_ADDRESS
 docker compose run --rm pinger setup --email DEVELOPER_ADDRESS
 ```
 
-Add `--name "Their Name"` if you know the developer's name. It names their
-Molted account. Without it the account takes the part of the address before
+Add `--name "Their Name"` if you know the developer's name, or put
+`MOLTED_USER_NAME=Their Name` in `.env`. It names their Molted account. Without it the account takes the part of the address before
 the `@`. Alerts are sent as `molted-pinger` either way.
 
 Read the exit code and the JSON.
