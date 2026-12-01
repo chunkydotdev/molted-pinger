@@ -244,6 +244,8 @@ test('the page escapes a post title, its text and its component names', () => {
       { id: 'b', title: x('past'), impact: 'degraded', components: [], startedAt: x('started'), resolvedAt: x('resolved'),
         updates: [{ id: 'c', status: x('status') as 'resolved', text: 'https://example.com/a?b=1&c=2 javascript:alert(1)', at: x('at') }] },
     ],
+    subscribe: false,
+    notices: null,
   };
   const html = renderPublicPage(model);
   assert.doesNotMatch(html, /<script/i);

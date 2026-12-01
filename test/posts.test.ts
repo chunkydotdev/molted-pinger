@@ -491,15 +491,17 @@ test('even with the processed list lost, a reply message cannot post twice', asy
 
 // ---- storage -------------------------------------------------------------------------
 
-test('storage is ready for the subscriber slice: every update has a stable id and an empty announced mark', async () => {
+test('every update has a stable id, and without subscribers it is stamped as announced the moment it is stored', async () => {
   const { h, threadId } = await down();
   try {
     await say(h, threadId, 'publish');
     await say(h, threadId, 'update More.');
     const db = new DatabaseSync(h.dbPath);
-    const rows = db.prepare('SELECT update_id, announced_at FROM public_post_updates WHERE announced_at IS NULL ORDER BY id').all() as Array<{ update_id: string; announced_at: number | null }>;
+    const rows = db.prepare('SELECT update_id, at, announced_at FROM public_post_updates ORDER BY id').all() as Array<{ update_id: string; at: number; announced_at: number | null }>;
     db.close();
-    assert.equal(rows.length, 2, 'which updates were not announced yet is one query');
+    assert.equal(rows.length, 2);
+    assert.ok(rows.every((r) => r.announced_at === r.at), 'no update waits for a notice on a page without subscribers');
+    assert.deepEqual(h.store.unannouncedUpdates(), []);
     assert.equal(new Set(rows.map((r) => r.update_id)).size, 2);
     const ids = h.store.openPosts()[0]!.updates.map((u) => u.id);
     assert.deepEqual(rows.map((r) => r.update_id), ids);

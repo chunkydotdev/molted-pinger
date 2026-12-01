@@ -6,6 +6,7 @@ import { MoltedClient } from '../src/molted.ts';
 import { Notifier } from '../src/notifier.ts';
 import { Monitor } from '../src/daemon.ts';
 import { ReplyPoller } from '../src/replies.ts';
+import { Subscribers, subscribersEnabled } from '../src/subscribers.ts';
 import type { CheckResult } from '../src/checker.ts';
 import type { Config } from '../src/config.ts';
 
@@ -21,6 +22,8 @@ export interface Harness {
   notifier: Notifier;
   monitor: Monitor;
   poller: ReplyPoller;
+  /** Null unless the config switches subscribers on. Rebuilt on a restart, like everything else. */
+  subscribers: Subscribers | null;
   clock: ReturnType<typeof fakeClock>;
   dbPath: string;
   /** Feed check results for the first check, one per call, and flush the outbox after each. */
@@ -47,6 +50,7 @@ export async function harness(over: Record<string, unknown> = {}, fakeOpts: { pl
     h.notifier = new Notifier({ config, store: h.store, molted, now: clock.now });
     h.monitor = new Monitor({ config, store: h.store, notifier: h.notifier, now: clock.now, check: async () => next.shift() ?? OK });
     h.poller = new ReplyPoller({ config, store: h.store, molted, notifier: h.notifier, now: clock.now });
+    h.subscribers = subscribersEnabled(config) ? new Subscribers({ config, store: h.store, molted, now: clock.now }) : null;
   };
   build();
   h.feed = async (results, checkId) => {

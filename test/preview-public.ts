@@ -4,10 +4,12 @@
 //
 //   node --disable-warning=ExperimentalWarning test/preview-public.ts > /tmp/pinger-public.html
 //
-// Add `--json` for the public JSON instead of the page.
+// Add `--json` for the public JSON instead of the page, `--subscribe` for the page with the
+// subscribe box and a line about waiting notices, or `--answer` for the page a visitor sees
+// after using the box.
 import { parseConfig } from '../src/config.ts';
 import { publishPost, updatePost } from '../src/posts.ts';
-import { buildPublicStatus, renderPublicPage } from '../src/public.ts';
+import { SUBSCRIBE_ANSWER_PAGE, buildPublicStatus, renderPublicPage } from '../src/public.ts';
 import { DAY_MS, Store, dayStartMs, utcDay } from '../src/store.ts';
 import { fill } from './days.ts';
 
@@ -15,7 +17,7 @@ const now = Date.now();
 const ago = (n: number) => utcDay(now - n * DAY_MS);
 const config = parseConfig({
   alertTo: 'dev@example.com',
-  public: { title: 'Acme status', description: 'Live state of the Acme website and API.', url: 'https://acme.example/', accent: '#7c3aed' },
+  public: { title: 'Acme status', description: 'Live state of the Acme website and API.', url: 'https://acme.example/', accent: '#7c3aed', subscribers: { enabled: process.argv.includes('--subscribe') } },
   checks: [
     { id: 'web', name: 'Web', url: 'https://acme.example/', public: { name: 'Website' } },
     { id: 'api', name: 'API', url: 'https://api.acme.example/health', public: { name: 'API', group: 'Platform' } },
@@ -55,6 +57,14 @@ if (open.ok) updatePost(store, { publicId: open.post.publicId, status: 'identifi
 const past = publishPost(store, config, { checkIds: ['web', 'api'], impact: 'outage', title: 'Website and API unreachable', text: 'Our provider reported a network fault.', now: now - 2 * DAY_MS, source: 'cli' });
 if (past.ok) updatePost(store, { publicId: past.post.publicId, status: 'resolved', text: 'The network is back and everything answers again.', now: now - 2 * DAY_MS + 40 * 60_000, source: 'cli' });
 
+// With `--subscribe`: the list exists, and 212 notices of the newest update still wait for tomorrow.
+if (process.argv.includes('--subscribe')) {
+  store.setMeta('subscribers', { listId: 'preview-list', listName: 'Acme status updates', templateId: 'preview-template', templateSlug: 'preview', journeyId: 'preview-journey', at: now });
+  const fresh = open.ok ? updatePost(store, { publicId: open.post.publicId, status: 'monitoring', text: 'The fix is live and response times are back to normal.', now: now - 5 * 60_000, source: 'cli', config }) : null;
+  if (fresh?.ok) store.queueNotices(fresh.update.id, Array.from({ length: 212 }, (_, i) => `reader${i}@example.com`), now);
+  store.budgetAdd('notice', new Date(now).toISOString().slice(0, 10), 50);
+}
+
 const status = buildPublicStatus({ config, store, now });
-process.stdout.write(process.argv.includes('--json') ? JSON.stringify(status, null, 2) + '\n' : renderPublicPage(status));
+process.stdout.write(process.argv.includes('--answer') ? SUBSCRIBE_ANSWER_PAGE : process.argv.includes('--json') ? JSON.stringify(status, null, 2) + '\n' : renderPublicPage(status));
 store.close();
