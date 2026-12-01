@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Command entry: setup, doctor, run, check, test-alert, incident.
+import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { runCheck } from './checker.ts';
 import { ConfigError, loadConfig, type Config } from './config.ts';
@@ -85,14 +86,6 @@ function option(args: string[], name: string): string | undefined {
   return eq ? eq.slice(name.length + 1) : undefined;
 }
 
-function tryConfig(): Config | null {
-  try {
-    return loadConfig(configPath, env);
-  } catch {
-    return null;
-  }
-}
-
 /** Load the config or print why not. The message names the field, never a resolved value. */
 function requireConfig(json: boolean): Config | null {
   try {
@@ -108,7 +101,7 @@ function requireConfig(json: boolean): Config | null {
 function requireClient(json: boolean): MoltedClient | null {
   const key = resolveApiKey(env, dataDir);
   if (!key) {
-    const message = 'No Molted key. Run `node src/cli.ts setup --email <address>` first, or set MOLTED_API_KEY.';
+    const message = 'No Molted key. Run `node --env-file-if-exists=.env src/cli.ts setup --email <address>` first, or set MOLTED_API_KEY.';
     if (json) out({ error: 'no_credentials', message });
     process.stderr.write(message + '\n');
     return null;
@@ -120,8 +113,19 @@ async function cmdSetup(args: string[]): Promise<number> {
   const email = option(args, '--email');
   const name = option(args, '--name');
   const timeout = Number(option(args, '--wait-timeout'));
+  // No config file yet is fine on a first run. A file that is there and does not load is an
+  // error that setup reports: it never carries on as if the file were not there.
+  let config: Config | null = null;
+  let configError: string | undefined;
+  if (existsSync(configPath)) {
+    try {
+      config = loadConfig(configPath, env);
+    } catch (err) {
+      configError = err instanceof ConfigError ? err.message : 'the config could not be loaded';
+    }
+  }
   const { report, exitCode } = await runSetup({
-    email, name, alertTo: tryConfig()?.alertTo ?? email, config: tryConfig(), env, dataDir,
+    email, name, alertTo: config?.alertTo ?? email, config, ...(configError ? { configError } : {}), env, dataDir,
     wait: flag(args, '--wait') || Number.isFinite(timeout) && timeout > 0,
     ...(Number.isFinite(timeout) && timeout > 0 ? { waitTimeoutMs: timeout * 1000 } : {}),
   });

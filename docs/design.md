@@ -212,7 +212,31 @@ ends, an incident that is still open gets its next reminder.
 
 ## Setup and doctor
 
-`node src/cli.ts setup --email <address>` is idempotent and safe to re-run:
+`node src/cli.ts setup --email <address>` is idempotent and safe to re-run.
+
+Three rules hold for `setup` and `doctor` alike.
+
+- **`ready` is true exactly when the exit code is 0.** It is about the
+  whole install, not about Molted alone. A subscriber step that failed, a
+  test alert that Molted blocked or a monitor that is not running all mean
+  `ready: false`. What Molted says about the workspace alone is in the
+  doctor report under `molted.readyToSend`. A wrapper in
+  `test/setup-run.ts` checks the rule on every `setup` and `doctor` call
+  the suite makes, and a test fails if a test file goes around it.
+- **`setup` never treats a config that does not load as a config that is
+  not there.** When the file exists and is not valid, the report has a
+  `config` step with the status `error` and the config error's own text,
+  the exit code is 1, and nothing that needs the config is done: no
+  subscriber list, and no test alert to an address that would be a guess.
+  A step that waits on the person stays ahead of it, so `next` still sends
+  the agent to them first. A file that does not exist is not an error,
+  because on a first run the Molted account comes before the config.
+- **A `do` names a command that works as written**, with
+  `--env-file-if-exists=.env` and, for `setup`, `--email <address>`
+  (`src/commands.ts`). The same form is in the email that answers a
+  refused publishing reply.
+
+The steps of `setup`:
 
 1. Credentials. `MOLTED_API_KEY` in the environment means an existing
    workspace: store nothing. Otherwise the key in `data/credentials.json` is
@@ -693,9 +717,16 @@ attribute where one matters. `body[data-state]` is the overall state,
 Each attribute takes its value from a fixed vocabulary and never from the
 model as handed in. A test pins them. What is not in that table can change.
 
+**The hooks are on every page**, themed or not. A documented surface must
+not depend on the config, or a stylesheet written against one install would
+not fit another.
+
 **Without a theme** the page is the built-in one. It differs from the page
 before this slice in one way only, on purpose. It has the hook attributes
-above and the class `component`. With those removed it has the same hash as
+above and the class `component`. The test named "without a theme and a
+stylesheet the page is the same bytes" compares the renderer with no style,
+with `null` and with the style of an empty theme, all on the current
+markup. It does not compare against the page from before the hooks. With those removed it has the same hash as
 before, compared once in three shapes. The private page is never touched. A test
 renders it with and without a theme and compares.
 

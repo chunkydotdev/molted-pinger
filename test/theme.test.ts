@@ -283,6 +283,11 @@ function model(over: Partial<PublicStatus> = {}): PublicStatus {
 const styleOf = (pub: Record<string, unknown>, files: (dir: string) => void = () => {}) => pageStyleOf(loaded(pub, files).public!);
 const cssOf = (html: string) => /<style>([\s\S]*?)<\/style>/.exec(html)![1]!;
 
+// What this compares: the page rendered with no style at all against the page rendered with
+// `null`, with `undefined` and with the style of an empty theme section. All four are the
+// current markup, which carries the hook attributes on every page (data-state, data-impact,
+// data-status and the component class). It is not a comparison with the page from before the
+// hooks existed. That one was made once by hand, with the hooks stripped, and is in docs/design.md.
 test('LOAD-BEARING: without a theme and a stylesheet the page is the same bytes, whatever is handed to the renderer', () => {
   const plain = renderPublicPage(model());
   assert.equal(renderPublicPage(model(), null), plain);

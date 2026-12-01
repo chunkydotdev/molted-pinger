@@ -642,7 +642,10 @@ switched on, `setup` also creates the subscriber list in Molted and `doctor`
 checks it.
 
 `setup` and `doctor` exit 0 when ready, 2 when a person has to do something
-and 1 on an error.
+and 1 on an error. `"ready"` in their JSON is `true` exactly when the exit
+code is 0. `setup` reports a config file that does not load as a `config`
+step and exits 1. A config file that does not exist yet is fine on the
+first run.
 
 ## What an alert looks like
 

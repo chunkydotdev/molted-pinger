@@ -204,7 +204,11 @@ test('a PNG or SVG logo is also the favicon, a WebP or JPEG logo is not', () => 
   }
 });
 
-test('LOAD-BEARING: without a logo the page is what it was before logos existed, byte for byte', () => {
+// What this compares: the page with `logo: null` against the page from a model that has no
+// `logo` field at all, and against the page with a logo after its three additions (the image,
+// its style rule and the favicon link) are taken out again. It pins that a logo adds exactly
+// those three things. It does not hold a copy of the page from before logos existed.
+test('LOAD-BEARING: without a logo the page is the page with a logo minus exactly three things', () => {
   for (const over of [{}, { subscribe: true, notices: { waiting: 3, reason: 'daily_limit' as const } }]) {
     for (const page of [{}, { accent: null, attribution: false, url: null, description: null }]) {
       const without = renderPublicPage(model({ logo: null, ...page }, over));

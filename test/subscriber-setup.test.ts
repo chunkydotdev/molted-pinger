@@ -257,7 +257,7 @@ test('setup leaves Molted alone when subscribers are off, and when Molted is dow
     let broken;
     try { broken = await w.setup(); } finally { globalThis.fetch = realFetch; }
     assert.equal(broken.step!.status, 'error');
-    assert.match(broken.step!.do!, /setup` again/);
+    assert.match(broken.step!.do!, /src\/cli\.ts setup --email <[^>]+>` again/);
     assert.equal(w.fake.journeys.size, 1, 'the journey exists as a draft without a step');
     const mended = await w.setup();
     assert.equal(mended.step!.status, 'done');
@@ -272,7 +272,7 @@ test('doctor checks all four, only reads, and reports the pending count, the act
     // Switched on and never set up: an error with what to do.
     let d = await w.doctor();
     assert.equal(d.step('subscribers')!.status, 'error');
-    assert.match(d.step('subscribers')!.do!, /setup` again/);
+    assert.match(d.step('subscribers')!.do!, /src\/cli\.ts setup --email <[^>]+>` again/);
 
     await w.setup();
     const stored = w.stored()!;
@@ -305,7 +305,7 @@ test('doctor: a missing or inactive journey is an error with a clear do, because
     assert.equal(d.exitCode, 1);
     assert.equal(d.step('subscriber_journey_active')!.status, 'error');
     assert.match(d.step('subscriber_journey_active')!.why, /is paused\. Until this is fixed nobody can confirm a subscription\./);
-    assert.match(d.step('subscriber_journey_active')!.do!, /Run `node src\/cli\.ts setup` again/);
+    assert.match(d.step('subscriber_journey_active')!.do!, /Run `node --env-file-if-exists=\.env src\/cli\.ts setup --email <[^>]+>` again/);
     assert.equal(d.step('subscriber_journey')!.status, 'done');
     journey.status = 'draft';
     assert.equal((await w.doctor()).step('subscriber_journey_active')!.status, 'error');

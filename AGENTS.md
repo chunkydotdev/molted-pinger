@@ -284,7 +284,8 @@ node --env-file-if-exists=.env src/cli.ts doctor
 docker compose exec pinger node src/cli.ts doctor
 ```
 
-Exit code 0 and `"next": null` mean it works. `doctor` only reads. Its steps:
+Exit code 0, `"ready": true` and `"next": null` mean it works. The three
+always agree. `doctor` only reads. Its steps:
 
 | Step | Says |
 |---|---|
@@ -617,15 +618,43 @@ journey's activation. Exit code 0 and a `subscribers` step with the status
 }
 ```
 
-Read the output, not only the exit code.
+`"ready"` is `true` exactly when the command exits 0, in `setup` and in
+`doctor`. Anything else exits 1 or 2 with `"ready": false`, and `next` names
+the step to deal with. There are two ways this step goes wrong.
 
-- **No `subscribers` step at all, and exit code 0.** `setup` could not load
-  the config, so it skipped subscribers without saying so. Run
-  `check --json`, fix what it reports and run `setup` again. A common cause
-  is a `${env:NAME}` value that is missing from `.env`.
-- **A `subscribers` step with the status `error`, and exit code 1.** Read its
-  `do`. `"ready"` can still be `true` in that case, because it only says
-  that the workspace can send. Go by the exit code and by `next`.
+**The config does not load.** `setup` reads `pinger.config.json`. When the
+file is there and is not valid, it says so in a `config` step, exits 1, and
+does nothing that needs the config. No subscriber list is created and no
+test alert is sent. A common cause is a `${env:NAME}` value that is missing
+from `.env`. Fix what the step names and run `setup` again.
+
+```json
+{
+  "ready": false,
+  "steps": [
+    { "id": "credentials", "status": "done", "owner": "agent", "why": "Using the key stored in the data directory." },
+    { "id": "plan", "status": "done", "owner": "agent", "why": "Molted says this workspace is ready to send." },
+    {
+      "id": "config",
+      "status": "error",
+      "owner": "agent",
+      "why": "The config is not valid. checks[0].headers.Authorization needs the environment variable API_HEALTH_TOKEN, which is not set.",
+      "do": "Fix pinger.config.json and run setup again. `node --env-file-if-exists=.env src/cli.ts check --json` shows the same error without asking Molted anything. A missing ${env:NAME} value belongs in .env."
+    }
+  ],
+  "next": {
+    "step": "config",
+    "owner": "agent",
+    "do": "Fix pinger.config.json and run setup again. `node --env-file-if-exists=.env src/cli.ts check --json` shows the same error without asking Molted anything. A missing ${env:NAME} value belongs in .env."
+  }
+}
+```
+
+A config file that does not exist yet is not an error. That is the normal
+state on the very first `setup` run in step 1.
+
+**The subscriber step fails.** It has the status `error`, the command exits
+1 with `"ready": false`, and its `do` says what to change.
 
 ```json
 {
@@ -1100,7 +1129,7 @@ working unless you or the developer opened the hostname.
 | `Config error. public.theme ... a contrast of ...` | The colours the developer chose hide text or a state. Show them the sentence and ask for another colour. The state colours cannot be changed |
 | `Config error. public.theme.fontFile ...` or `public.customCss ...` | The sentence says what is wrong with the file. Fonts are WOFF2 of at most 300 KB, the stylesheet is `.css` of at most 100 KB, both local files inside the config's directory |
 | A font or an image named in the developer's stylesheet does not show | The page loads nothing from another host. Use `public.theme.fontFile` for a font and `public.logo` for the logo |
-| `setup` exits 0 with subscribers on and prints no `subscribers` step | The config did not load, and `setup` skipped subscribers without saying so. Run `check --json`, fix what it reports, run `setup` again |
+| `setup` exits 1 with a `config` step | `pinger.config.json` is there and does not load. The step's `why` names the field. Fix it and run `setup` again. Until then `setup` creates nothing that needs the config |
 | An `incident` command says `needs the environment variable X, which is not set` | Run it with `node --env-file-if-exists=.env src/cli.ts incident ...`, so the config can be read the way the monitor reads it |
 | With Docker, a change to `pinger.config.json` or `.env` has no effect | Recreate the container with `docker compose up -d --force-recreate pinger`. A plain restart can keep the old file |
 | The public hostname asks for a password | It points at the private port. In Cloudflare, change the service of that hostname to `http://pinger:8378` |

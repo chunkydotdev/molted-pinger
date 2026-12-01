@@ -9,7 +9,7 @@ Last updated: 2026-12-01
   SQLite store, Molted client, outbox notifier, reply commands, `setup`,
   `doctor`, `run`, `check`, `test-alert`, status page, Dockerfile, compose
   file with an optional Cloudflare Tunnel profile, CI workflow.
-- **Tested:** 556 tests with `node:test` (99 when v1 was built), all against the in-repo fake Molted
+- **Tested:** 562 tests with `node:test` (99 when v1 was built), all against the in-repo fake Molted
   server and local HTTP servers. No test touches the network. The Docker
   image was built once locally and its `--help`, `check`, bind refusal and
   SQLite access as the `node` user were run by hand.
@@ -114,14 +114,18 @@ Last updated: 2026-12-01
   nothing of the public page has run against production Molted. No
   subscription, no confirmation, no publish by reply, no notice and no
   resolve. That run needs a person and is the next step.
-- **Found while checking the docs against the tool, not fixed here:**
-  `setup` reads the config quietly. When the config does not load (a
-  missing `${env:NAME}` value, a bad logo), it skips the subscriber step,
-  prints no `subscribers` step and still exits 0. `AGENTS.md` now says how
-  to notice it. `setup` and `doctor` can print `"ready": true` together
-  with exit code 1, because `ready` only says that the workspace can send.
-  The `do` text of the subscriber steps names `node src/cli.ts setup`
-  without the `--email` and `--env-file-if-exists` an install needs.
+- **Three faults found while checking the docs against the tool, fixed
+  (2026-12-01, #18):** `setup` used to treat a config that did not load as
+  a config that was not there, skipped the subscriber step and exited 0. It
+  now reports a `config` step with the error and exits 1, and a missing
+  file is still fine on a first run. `setup` and `doctor` used to print
+  `"ready": true` with exit code 1. `ready` is now true exactly when the
+  exit code is 0, and a wrapper checks that on every `setup` and `doctor`
+  call of the suite. The `do` texts named `node src/cli.ts setup`, which
+  fails on a config with an env value. They now name the command with
+  `--env-file-if-exists=.env` and `--email`, and so does the email that
+  answers a refused publishing reply. Each had a test that was seen to fail
+  first. 562 tests in all after the merge of the alert reserve.
 - **Alert reserve from Molted's budget read (2026-12-01, #25):** built.
   Before a batch of notices and before a confirmation the subscribe box
   would cause, the pinger reads `GET /v1/agent/budget` (at most once a

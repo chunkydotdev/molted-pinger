@@ -12,6 +12,7 @@
 import type { Config } from './config.ts';
 import type { SendBudget } from './molted.ts';
 import { MoltedError, type JourneyInfo, type ListInfo, type MoltedClient, type TemplateInfo } from './molted.ts';
+import { SETUP_COMMAND } from './commands.ts';
 import type { Step } from './setup.ts';
 import type { Store } from './store.ts';
 import { SUBSCRIBERS_KEY, confirmationContent, noticeHealth, subscriberSetup, type NoticeHealth, type SubscriberSetup } from './subscribers.ts';
@@ -19,7 +20,7 @@ import { SUBSCRIBERS_KEY, confirmationContent, noticeHealth, subscriberSetup, ty
 /** The event Molted records when an address is subscribed to a double opt-in list and has to confirm. */
 export const PENDING_EVENT = 'list.subscribe.pending';
 
-const RERUN = 'Run `node src/cli.ts setup` again. It creates what is missing and never makes a second copy.';
+const RERUN = `Run \`${SETUP_COMMAND}\` again. It creates what is missing and never makes a second copy.`;
 
 class SetupProblem extends Error {
   fix: string;

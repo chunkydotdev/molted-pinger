@@ -70,8 +70,8 @@ for (const [what, over] of UNVERIFIED) {
       assert.match(text, NOT_VERIFIED);
       // It names the way that does work, with the check of this incident.
       assert.match(text, /The same can be done from the command line/);
-      assert.ok(text.includes('  node src/cli.ts incident publish --check api\n'));
-      assert.ok(text.includes('  node src/cli.ts incident list\n'));
+      assert.ok(text.includes('  node --env-file-if-exists=.env src/cli.ts incident publish --check api\n'));
+      assert.ok(text.includes('  node --env-file-if-exists=.env src/cli.ts incident list\n'));
       assert.match(text, /This is the only answer of this kind for this incident\./);
       assert.ok(text.endsWith(`Incident ${inc.ref}. Sent by molted-pinger.`));
       // Nothing of the refused reply is in it, in any part.
@@ -233,7 +233,7 @@ test('one answer per incident: another incident, in its own thread, has its own'
     const second = await say(h, other.threadId!, 'publish', { dmarc: 'none' });
     assert.equal(second.sent.length, 1);
     assert.equal(second.sent[0]!.threadId, other.threadId);
-    assert.ok(String(second.sent[0]!.payload.text).includes('  node src/cli.ts incident publish --check web\n'));
+    assert.ok(String(second.sent[0]!.payload.text).includes('  node --env-file-if-exists=.env src/cli.ts incident publish --check web\n'));
     for (const t of [threadId, other.threadId!]) assert.deepEqual(await say(h, t, 'resolve', { dmarc: 'none' }), { applied: 0, sent: [] });
     assert.equal(answers(h).length, 2);
   } finally { await h.cleanup(); }
