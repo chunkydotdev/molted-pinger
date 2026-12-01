@@ -8,6 +8,7 @@
     "liveStates": true,
     "attribution": true,
     "accent": "#7c3aed",
+    "logo": "branding/example-logo.svg",
     "subscribers": {
       "enabled": true,
       "listName": "Acme status updates",

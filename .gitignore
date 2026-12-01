@@ -4,5 +4,8 @@ data/
 .env.*
 !.env.example
 pinger.config.json
+# Your own logo for the public status page. Only the example is tracked.
+branding/*
+!branding/example-logo.svg
 *.log
 .DS_Store

@@ -1,6 +1,8 @@
 // Load and validate pinger.config.json. Errors name the field and never print
 // a value that came out of the environment.
 import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { LogoError, loadLogo, type Logo } from './logo.ts';
 
 export class ConfigError extends Error {
   constructor(message: string) {
@@ -48,6 +50,8 @@ export interface PublicConfig {
   attribution: boolean;
   /** A CSS hex colour, lowercase, or null. */
   accent: string | null;
+  /** The logo, read from a local file when the config was loaded. Its bytes are public. Where the file lives is not kept. */
+  logo: Logo | null;
   /** The address of the status page itself, for the link in a notice. Null means notices carry no link. */
   pageUrl: string | null;
   subscribers: SubscribersConfig;
@@ -226,9 +230,9 @@ function parseSubscribers(raw: unknown, title: string): SubscribersConfig {
   return out;
 }
 
-function parsePublic(raw: unknown): PublicConfig {
+function parsePublic(raw: unknown, dir: string | undefined): PublicConfig {
   if (!isObject(raw)) fail('public', 'must be an object');
-  noUnknownKeys(raw, ['title', 'description', 'url', 'pageUrl', 'liveStates', 'attribution', 'accent', 'subscribers'], 'public.');
+  noUnknownKeys(raw, ['title', 'description', 'url', 'pageUrl', 'liveStates', 'attribution', 'accent', 'logo', 'subscribers'], 'public.');
   const title = oneLine(raw.title, 80, 'public.title');
   const description = raw.description === undefined ? null : oneLine(raw.description, 300, 'public.description');
   const url = publicUrl(raw.url, 'public.url');
@@ -247,13 +251,27 @@ function parsePublic(raw: unknown): PublicConfig {
     if (typeof raw.accent !== 'string' || !HEX_COLOUR.test(raw.accent)) fail('public.accent', 'must be a hex colour such as "#7c3aed"');
     accent = raw.accent.toLowerCase();
   }
-  return { title, description, url, liveStates: flag('liveStates'), attribution: flag('attribution'), accent, pageUrl, subscribers };
+  // The logo is a file beside the config, never an address. A bad one stops the start with
+  // an error that names the field, instead of a broken image on a live page.
+  let logo: Logo | null = null;
+  if (raw.logo !== undefined) {
+    try {
+      logo = loadLogo(raw.logo, dir);
+    } catch (err) {
+      fail('public.logo', err instanceof LogoError ? err.message : 'could not be read');
+    }
+  }
+  return { title, description, url, liveStates: flag('liveStates'), attribution: flag('attribution'), accent, logo, pageUrl, subscribers };
 }
 
-export function parseConfig(raw: unknown, env: Env): Config {
+/**
+ * `opts.dir` is the directory of the config file. `public.logo` is the one field that names
+ * a file, and its path is relative to that directory.
+ */
+export function parseConfig(raw: unknown, env: Env, opts: { dir?: string } = {}): Config {
   if (!isObject(raw)) throw new ConfigError('config must be a JSON object');
   noUnknownKeys(raw, ['alertTo', 'defaults', 'limits', 'checks', 'public'], '');
-  const pub = raw.public === undefined ? null : parsePublic(raw.public);
+  const pub = raw.public === undefined ? null : parsePublic(raw.public, opts.dir);
 
   if (typeof raw.alertTo !== 'string' || !EMAIL.test(raw.alertTo)) fail('alertTo', 'must be one email address');
   const alertTo = raw.alertTo;
@@ -381,5 +399,5 @@ export function loadConfig(path: string, env: Env): Config {
     // The parser's own message can quote file content, so it is not passed on.
     throw new ConfigError(`the config file at ${path} is not valid JSON`);
   }
-  return parseConfig(raw, env);
+  return parseConfig(raw, env, { dir: dirname(resolve(path)) });
 }

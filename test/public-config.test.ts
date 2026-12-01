@@ -107,7 +107,7 @@ test('the example configs load: the plain one publishes nothing, the public one 
   const plain = parseConfig(read('pinger.config.example.json'), env);
   assert.equal(plain.public, null);
   assert.ok(plain.checks.every((c) => c.public === null));
-  const pub = parseConfig(read('pinger.config.public.example.json'), env);
+  const pub = parseConfig(read('pinger.config.public.example.json'), env, { dir: join(import.meta.dirname, '..') });
   assert.equal(pub.public!.title, 'Acme status');
   assert.deepEqual(pub.checks.map((c) => c.public?.name ?? null), ['Website', 'API', null]);
 });
@@ -162,7 +162,7 @@ test('a config written before this slice still loads, with subscribers off', () 
 
 test('the example config with a public page switches subscribers on and stays valid', () => {
   const raw = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'pinger.config.public.example.json'), 'utf8'));
-  const c = parseConfig(raw, { API_HEALTH_TOKEN: 'x' });
+  const c = parseConfig(raw, { API_HEALTH_TOKEN: 'x' }, { dir: join(import.meta.dirname, '..') });
   assert.equal(c.public!.subscribers.enabled, true);
   assert.ok(c.public!.pageUrl);
 });

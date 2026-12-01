@@ -108,6 +108,8 @@ const REFUSED: Array<[string, unknown, (dir: string) => void, RegExp]> = [
   ['a file that does not exist', 'logo.png', () => {}, /^public\.logo names a file that does not exist/],
   ['a directory', 'logo.png', (dir) => mkdirSync(join(dir, 'logo.png')), /^public\.logo must be a file, not a directory/],
   ['a path that climbs out with ..', '../outside.png', (dir) => writeFileSync(join(dir, '..', 'outside.png'), PNG), /^public\.logo must be inside the directory of the config file/],
+  // The same answer whether or not the file is there: the error must not say what exists outside.
+  ['a path that climbs out to a file that does not exist', '../nothing-here.png', () => {}, /^public\.logo must be inside the directory of the config file/],
   ['a path that climbs out in the middle', 'brand/../../outside.png', (dir) => { mkdirSync(join(dir, 'brand')); writeFileSync(join(dir, '..', 'outside.png'), PNG); }, /^public\.logo must be inside the directory of the config file/],
   ['a symlink that leaves the config directory', 'logo.png', (dir) => { writeFileSync(join(dir, '..', 'outside.png'), PNG); symlinkSync(join(dir, '..', 'outside.png'), join(dir, 'logo.png')); }, /^public\.logo must be inside the directory of the config file/],
   ['a directory symlink that leaves the config directory', 'brand/outside.png', (dir) => { writeFileSync(join(dir, '..', 'outside.png'), PNG); symlinkSync(join(dir, '..'), join(dir, 'brand')); }, /^public\.logo must be inside the directory of the config file/],
@@ -125,6 +127,8 @@ const REFUSED: Array<[string, unknown, (dir: string) => void, RegExp]> = [
   ['a file one byte over 200 KB', 'logo.png', put('logo.png', Buffer.concat([PNG, Buffer.alloc(LOGO_MAX_BYTES + 1 - PNG.length)])), /^public\.logo must be at most 200 KB/],
   ['an HTML page behind a .svg name', 'logo.svg', put('logo.svg', '<html><body><svg xmlns="http://www.w3.org/2000/svg"></svg></body></html>'), /^public\.logo is not an SVG image/],
   ['plain text that mentions svg', 'logo.svg', put('logo.svg', 'this is an <svg> file, honest'), /^public\.logo is not an SVG image/],
+  ['markup whose root is another element and whose last tag closes an svg', 'logo.svg', put('logo.svg', '<div><svg xmlns="http://www.w3.org/2000/svg"><circle r="4"/></svg>'), /^public\.logo is not an SVG image/],
+  ['an SVG with an empty internal subset in its document type', 'logo.svg', put('logo.svg', '<!DOCTYPE svg [ ]><svg xmlns="http://www.w3.org/2000/svg"><circle r="4"/></svg>'), /^public\.logo is not an SVG image/],
   ['an svg element that never closes', 'logo.svg', put('logo.svg', '<svg xmlns="http://www.w3.org/2000/svg"><circle r="4"/>'), /^public\.logo is not an SVG image/],
   ['an SVG with a document type that declares entities', 'logo.svg', put('logo.svg', '<!DOCTYPE svg [<!ENTITY a "aaaa">]><svg xmlns="http://www.w3.org/2000/svg">&a;</svg>'), /^public\.logo is not an SVG image/],
   ['an SVG that is not valid UTF-8', 'logo.svg', put('logo.svg', Buffer.concat([Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><!-- '), Buffer.from([0xff, 0xfe]), Buffer.from(' --></svg>')])), /^public\.logo is not an SVG image/],

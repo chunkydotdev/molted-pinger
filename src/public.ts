@@ -7,6 +7,7 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Config } from './config.ts';
+import { LOGO_PATH, type Logo } from './logo.ts';
 import { checkHistory, coverageText, percentText, uptimeOver, type DayState } from './history.ts';
 import { CSS, EXT, LOGO, MOLTED_URL, REPO_URL, STARTED_KEY, esc, freshness, type RunningServer } from './server.ts';
 import type { PublicPost, Store } from './store.ts';
@@ -77,7 +78,8 @@ export interface PublicIncident {
 
 export interface PublicStatus {
   generatedAt: string;
-  page: { title: string; description: string | null; url: string | null; accent: string | null; attribution: boolean };
+  /** `logo` is the path this listener serves the owner's logo at, or null. Never where the file came from. */
+  page: { title: string; description: string | null; url: string | null; accent: string | null; attribution: boolean; logo: string | null };
   overall: { state: OverallState; text: string };
   /** In the order the groups first appear in the config. `name` is null for components without a group. */
   groups: Array<{ name: string | null; components: PublicComponent[] }>;
@@ -230,7 +232,7 @@ export function buildPublicStatus(opts: { config: Config; store: Store; now: num
 
   return {
     generatedAt: new Date(now).toISOString(),
-    page: { title: pub.title, description: pub.description, url: pub.url, accent: pub.accent, attribution: pub.attribution },
+    page: { title: pub.title, description: pub.description, url: pub.url, accent: pub.accent, attribution: pub.attribution, logo: pub.logo ? pub.logo.path : null },
     overall: overallOf(groups.flatMap((g) => g.components.map((c) => c.state))),
     groups,
     // Only what the owner published: open posts first, then the ones resolved in the last 14 days.
@@ -273,6 +275,10 @@ footer.plain { display: block; }
 .post .update { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line, #e5e5e5); }
 .post .update p { margin: 4px 0 0; overflow-wrap: anywhere; }
 .post .tag { text-transform: uppercase; letter-spacing: 0.04em; font-size: 12px; }
+`;
+
+/** The style of the logo. It is on the page only when there is one. */
+const LOGO_CSS = `.brand .logo { height: 28px; width: auto; max-width: 180px; display: block; object-fit: contain; }
 `;
 
 /** The styles of the subscribe box. They are on the page only when the box is. */
@@ -354,6 +360,11 @@ function renderDays(c: PublicComponent, today: string): string {
 
 export function renderPublicPage(s: PublicStatus): string {
   const accent = s.page.accent && SAFE_COLOUR.test(s.page.accent) ? s.page.accent.toLowerCase() : null;
+  // The logo is an image from this listener and from nowhere else. Anything that is not one of
+  // its own paths is dropped, and the page then shows the accent dot as it always did.
+  const logo = typeof s.page.logo === 'string' && LOGO_PATH.test(s.page.logo) ? s.page.logo : null;
+  const mark = logo ? `<img class="logo" src="${logo}" alt="${esc(s.page.title)}" height="28">` : '<i class="dot"></i>';
+  const icon = logo && /\.(png|svg)$/.test(logo) ? `<link rel="icon" type="${logo.endsWith('.svg') ? 'image/svg+xml' : 'image/png'}" href="${logo}">` : '';
   const link = safeLink(s.page.url);
   const onlyUngrouped = s.groups.length === 1 && s.groups[0]!.name === null;
   const today = String(s.generatedAt).slice(0, 10);
@@ -407,9 +418,9 @@ export function renderPublicPage(s: PublicStatus): string {
     : '<footer class="plain">This page refreshes every minute.</footer>';
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="refresh" content="60"><meta name="robots" content="index, follow"><meta name="referrer" content="no-referrer"><title>${esc(s.overall.text)} · ${esc(s.page.title)}</title><style>${CSS}${PUBLIC_CSS}${subscribe ? SUBSCRIBE_CSS : ''}${PUBLIC_CSS_SMALL}${accent ? `:root { --accent: ${accent}; }` : ''}</style></head>
+<meta http-equiv="refresh" content="60"><meta name="robots" content="index, follow"><meta name="referrer" content="no-referrer"><title>${esc(s.overall.text)} · ${esc(s.page.title)}</title>${icon}<style>${CSS}${PUBLIC_CSS}${logo ? LOGO_CSS : ''}${subscribe ? SUBSCRIBE_CSS : ''}${PUBLIC_CSS_SMALL}${accent ? `:root { --accent: ${accent}; }` : ''}</style></head>
 <body${accent ? ' class="accented"' : ''}><main>
-<nav class="top"><span class="brand"><i class="dot"></i><span>${esc(s.page.title)}</span></span>${link ? `<a class="oss" href="${esc(link.href)}" ${EXT}>${esc(link.host)}</a>` : ''}</nav>
+<nav class="top"><span class="brand">${mark}<span>${esc(s.page.title)}</span></span>${link ? `<a class="oss" href="${esc(link.href)}" ${EXT}>${esc(link.host)}</a>` : ''}</nav>
 <section class="hero"><p class="eyebrow mono">Status at ${esc(s.generatedAt.slice(0, 19).replace('T', ' '))} UTC</p><h1 class="display">${esc(s.overall.text)}.</h1>${s.page.description ? `<p class="sub">${esc(s.page.description)}</p>` : ''}</section>${current}${groups}${key}
 <h2>Past incidents</h2>${incidents}${subscribe}
 ${footer}
@@ -450,6 +461,11 @@ const SUBSCRIBE_INVALID_PAGE = smallPage('Not an email address', 'That is not an
 
 const csp = (formAction: string) => `default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action ${formAction}; frame-ancestors 'none'`;
 const HEADERS = { 'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer', 'content-security-policy': csp("'none'") };
+/**
+ * The policy of the logo itself, for someone who opens its address directly. `sandbox` on top
+ * of the page's policy: no script runs and nothing is loaded, whatever the owner's SVG holds.
+ */
+const LOGO_CSP = `${csp("'none'")}; sandbox`;
 
 /** The largest body the subscribe route reads. An address is at most 254 characters. */
 const SUBSCRIBE_BODY_MAX = 2048;
@@ -531,6 +547,8 @@ export function clientOf(req: http.IncomingMessage, trustProxy: boolean): string
 
 /**
  * The public listener. Three routes and nothing else: `/`, `/api/status` and `/healthz`.
+ * With a logo there is a fourth, the logo's own path, which answers with bytes that were
+ * read when the config was loaded. No request ever reaches the file system.
  * There is no password and no bind guard, because everything it can say is public. It only
  * ever sees a `PublicStatus`, so it has nothing private to serve by mistake.
  *
@@ -541,7 +559,11 @@ export async function startPublicServer(opts: {
   host: string; port: number; status: () => PublicStatus; cacheMs?: number;
   /** The subscribe box. Without it the listener takes no input at all, exactly as before the subscriber slice. */
   subscribe?: { open: () => boolean; handle: (r: SubscribeRequest) => 'ok' | 'invalid'; trustProxy: boolean };
+  /** The owner's logo, already read and checked. Without it the listener serves no image at all. */
+  logo?: Logo;
 }): Promise<RunningServer> {
+  // Checked once more here: the path is compared exactly, and it has to be one of a logo's own.
+  const logo = opts.logo && LOGO_PATH.test(opts.logo.path) ? opts.logo : null;
   const cacheMs = opts.cacheMs ?? 5_000;
   let cached: { at: number; value: PublicStatus } | null = null;
   const current = (): PublicStatus => {
@@ -567,6 +589,12 @@ export async function startPublicServer(opts: {
     if (req.method === 'POST' && path === '/subscribe' && boxOpen) return takeSubscribe(req, res, opts.subscribe!);
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(405, text, 'Method not allowed.\n', { allow: 'GET, HEAD' });
     if (path === '/healthz') return send(200, 'application/json', '{"ok":true}');
+    if (logo && path === logo.path) {
+      // The hash of the bytes is in the path, so the answer for this path never changes.
+      res.writeHead(200, { ...HEADERS, 'content-type': logo.contentType, 'content-length': String(logo.body.length), 'cache-control': 'public, max-age=31536000, immutable', 'content-security-policy': LOGO_CSP });
+      res.end(req.method === 'HEAD' ? undefined : logo.body);
+      return;
+    }
     if (path !== '/' && path !== '/api/status') return send(404, text, 'Not found.\n');
     let body: string;
     try {
@@ -579,7 +607,8 @@ export async function startPublicServer(opts: {
     return send(200, path === '/' ? 'text/html; charset=utf-8' : 'application/json', body, {
       'cache-control': 'public, max-age=30',
       // The page may post its one form to this listener, and only while the box is shown.
-      ...(path === '/' && boxOpen ? { 'content-security-policy': csp("'self'") } : {}),
+      // It may load an image from this listener, and only when there is a logo.
+      ...(path === '/' && (boxOpen || logo) ? { 'content-security-policy': `${csp(boxOpen ? "'self'" : "'none'")}${logo ? "; img-src 'self'" : ''}` } : {}),
     });
   });
   server.requestTimeout = 15_000;

@@ -5,8 +5,11 @@
 //   node --disable-warning=ExperimentalWarning test/preview-public.ts > /tmp/pinger-public.html
 //
 // Add `--json` for the public JSON instead of the page, `--subscribe` for the page with the
-// subscribe box and a line about waiting notices, or `--answer` for the page a visitor sees
-// after using the box.
+// subscribe box and a line about waiting notices, `--answer` for the page a visitor sees
+// after using the box, or `--logo` for the page with the example logo. A file opened from
+// disk has no listener to ask for the image, so `--logo` writes it into the page itself.
+// The real page never does that: it names a path on its own listener.
+import { join } from 'node:path';
 import { parseConfig } from '../src/config.ts';
 import { publishPost, updatePost } from '../src/posts.ts';
 import { SUBSCRIBE_ANSWER_PAGE, buildPublicStatus, renderPublicPage } from '../src/public.ts';
@@ -17,14 +20,14 @@ const now = Date.now();
 const ago = (n: number) => utcDay(now - n * DAY_MS);
 const config = parseConfig({
   alertTo: 'dev@example.com',
-  public: { title: 'Acme status', description: 'Live state of the Acme website and API.', url: 'https://acme.example/', accent: '#7c3aed', subscribers: { enabled: process.argv.includes('--subscribe') } },
+  public: { title: 'Acme status', description: 'Live state of the Acme website and API.', url: 'https://acme.example/', accent: '#7c3aed', ...(process.argv.includes('--logo') ? { logo: 'branding/example-logo.svg' } : {}), subscribers: { enabled: process.argv.includes('--subscribe') } },
   checks: [
     { id: 'web', name: 'Web', url: 'https://acme.example/', public: { name: 'Website' } },
     { id: 'api', name: 'API', url: 'https://api.acme.example/health', public: { name: 'API', group: 'Platform' } },
     { id: 'queue', name: 'Queue', url: 'https://api.acme.example/queue', public: { name: 'Background jobs with a long name that has to wrap on a phone', group: 'Platform' } },
     { id: 'new', name: 'New', url: 'https://acme.example/new', public: { name: 'Search', group: 'Platform' } },
   ],
-}, {});
+}, {}, { dir: join(import.meta.dirname, '..') });
 
 const store = new Store(':memory:');
 store.setMeta('daemon_started_at', now - 90 * DAY_MS);
@@ -66,5 +69,7 @@ if (process.argv.includes('--subscribe')) {
 }
 
 const status = buildPublicStatus({ config, store, now });
-process.stdout.write(process.argv.includes('--answer') ? SUBSCRIBE_ANSWER_PAGE : process.argv.includes('--json') ? JSON.stringify(status, null, 2) + '\n' : renderPublicPage(status));
+const logo = config.public!.logo;
+const inline = (html: string) => (logo ? html.replaceAll(`"${logo.path}"`, `"data:${logo.contentType};base64,${logo.body.toString('base64')}"`) : html);
+process.stdout.write(process.argv.includes('--answer') ? SUBSCRIBE_ANSWER_PAGE : process.argv.includes('--json') ? JSON.stringify(status, null, 2) + '\n' : inline(renderPublicPage(status)));
 store.close();

@@ -312,6 +312,7 @@ async function cmdRun(): Promise<number> {
     try {
       publicServer = await startPublicServer({
         host: publicHost, port: publicPort, status: () => buildPublicStatus({ config, store, now: Date.now() }),
+        ...(config.public.logo ? { logo: config.public.logo } : {}),
         ...(subscribers ? { subscribe: { open: () => subscribers.open(), handle: (r) => subscribers.subscribe(r), trustProxy: env.PINGER_TRUST_PROXY === '1' } } : {}),
       });
     } catch {
@@ -320,7 +321,7 @@ async function cmdRun(): Promise<number> {
       process.stderr.write('The public status page could not listen on PINGER_PUBLIC_HOST and PINGER_PUBLIC_PORT. Is the port in use?\n');
       return 1;
     }
-    log('public_started', { url: publicServer.url, components: config.checks.filter((c) => c.public).length, subscribers: subscribers ? (noticesLive(config, store) ? 'on' : 'on, waiting for setup') : 'off' });
+    log('public_started', { url: publicServer.url, components: config.checks.filter((c) => c.public).length, logo: config.public.logo ? 'yes' : 'no', subscribers: subscribers ? (noticesLive(config, store) ? 'on' : 'on, waiting for setup') : 'off' });
   }
 
   const refreshMolted = async () => {
