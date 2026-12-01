@@ -180,7 +180,8 @@ Environment variables:
 | `PINGER_CONFIG` | `./pinger.config.json` | Config file |
 | `PINGER_DATA_DIR` | `./data` | Database and Molted key |
 | `MOLTED_API_KEY` | none | Use an existing Molted workspace. `setup` then signs nothing up |
-| `MOLTED_USER_NAME` | part of the address before the `@` | Your full name, for the Molted account `setup` signs up. `--name` wins over it. Alerts are sent as `molted-pinger` either way |
+| `MOLTED_USER_NAME` | part of the address before the `@` | Your full name, for the Molted account `setup` signs up. `--name` wins over it. Read only by the run that signs up. Alerts are sent as `molted-pinger` either way |
+| `MOLTED_BASE_URL` | `https://mailbox.molted.email` | Only for testing against a stand-in for Molted, such as the fake server in this repository. Leave it unset for a real install. While it is set, `setup` and `doctor` say so in a step named `molted_base_url` |
 | `TUNNEL_TOKEN` | none | Only for the Docker tunnel profile |
 | `PINGER_PUBLISH_PORT`, `PINGER_PUBLIC_PUBLISH_PORT` | `8377`, `8378` | Docker only. The ports on the host that the two pages are published on |
 

@@ -5,8 +5,8 @@ import { createHash, randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { runCheck } from './checker.ts';
 import { CLI_COMMAND, SETUP_COMMAND } from './commands.ts';
-import { ConfigError, loadConfig, type Config } from './config.ts';
-import { MoltedClient, MoltedError, mailboxFromSetup, resolveBaseUrl, type SetupAnswer } from './molted.ts';
+import { ConfigError, REAL_ALERT_TO, configWarnings, loadConfig, reservedMailDomain, unreadAddressText, type Config } from './config.ts';
+import { DEFAULT_BASE_URL, MoltedClient, MoltedError, mailboxFromSetup, resolveBaseUrl, type SetupAnswer } from './molted.ts';
 import { alertingHealth, sendTestAlert } from './notifier.ts';
 import { Store } from './store.ts';
 import { checkSubscriberSetup, ensureSubscriberSetup, type SubscriberReport } from './subscriber-setup.ts';
@@ -147,6 +147,27 @@ function describe(err: unknown): string {
   return err instanceof MoltedError ? err.message : 'unexpected error';
 }
 
+/**
+ * The first step of a report when MOLTED_BASE_URL points somewhere else than the real Molted,
+ * so that a test run is never read as a live one. Only the host and port are named: a base
+ * URL can carry a password or a token, and those never reach a report.
+ */
+export function standInStep(env: Env): Step | null {
+  const base = resolveBaseUrl(env);
+  if (base === DEFAULT_BASE_URL) return null;
+  let host = 'another server';
+  try {
+    host = new URL(base).host || host;
+  } catch {
+    // Not a URL at all. The client will say so. Here it is enough that it is not Molted.
+  }
+  return {
+    id: 'molted_base_url', status: 'warning', owner: 'agent',
+    why: `MOLTED_BASE_URL is set, so this run talks to ${host} and not to the real Molted. Nothing in this report is about a live install.`,
+    do: 'For a real install, remove MOLTED_BASE_URL from .env and from the environment and run this again.',
+  };
+}
+
 export interface SetupOptions {
   /** The developer's own address: the account email for sign-up. */
   email?: string;
@@ -172,6 +193,9 @@ export interface SetupOptions {
 
 async function setupPass(opts: SetupOptions): Promise<{ report: SetupReport; exitCode: 0 | 1 | 2; client: MoltedClient | null }> {
   const steps: Step[] = [];
+  const standIn = standInStep(opts.env);
+  if (standIn) steps.push(standIn);
+  const setCredentials = (s: Step) => { steps[steps.findIndex((x) => x.id === 'credentials')] = s; };
   const finish = (client: MoltedClient | null, done = false) => {
     // A config that does not load is always in the report, after whatever came before it. A
     // step that waits on the person stays first, so `next` still sends the agent to them.
@@ -261,7 +285,7 @@ async function setupPass(opts: SetupOptions): Promise<{ report: SetupReport; exi
     setup = await client.getSetup();
   } catch (err) {
     if (err instanceof MoltedError && (err.status === 401 || err.status === 403)) {
-      steps[0] = { id: 'credentials', status: 'error', owner: 'agent', why: `Molted rejected the key. ${describe(err)}`, do: 'Check MOLTED_API_KEY, or remove it to use the stored key.' };
+      setCredentials({ id: 'credentials', status: 'error', owner: 'agent', why: `Molted rejected the key. ${describe(err)}`, do: 'Check MOLTED_API_KEY, or remove it to use the stored key.' });
     } else {
       steps.push({ id: 'plan', status: 'error', owner: 'agent', why: `Molted could not be asked. ${describe(err)}`, do: 'Run setup again in a minute.' });
     }
@@ -303,6 +327,10 @@ async function setupPass(opts: SetupOptions): Promise<{ report: SetupReport; exi
         const stored = readCredentials(opts.dataDir);
         const cached = stored?.claim && (!stored.claim.expiresAt || Date.parse(stored.claim.expiresAt) > Date.now()) ? stored.claim : null;
         const token = cached ? { kind: 'claim', url: cached.url } : await client.loginToken('/app/settings#plan');
+        // A claim link means the sign-up address gets no mail. While the alerts would go to such
+        // an address as well, the hand-over says so, and after it the test alert step does.
+        const alertsTo = opts.alertTo ?? opts.email;
+        const alertToReminder = alertsTo && reservedMailDomain(alertsTo) ? ' The sign-up address cannot receive mail, so also ask the developer which address the alerts should go to and set it as alertTo in pinger.config.json.' : '';
         if (token.kind === 'takeover') {
           steps.push({
             id: 'plan', status: 'waiting', owner: 'human',
@@ -314,7 +342,7 @@ async function setupPass(opts: SetupOptions): Promise<{ report: SetupReport; exi
           steps.push({
             id: 'plan', status: 'waiting', owner: 'human',
             why: 'A new Molted workspace cannot send until a person owns it and a plan is active. The Free plan is enough.',
-            do: `Give the developer this link to claim the workspace with their own email ${token.url} (valid 7 days). Then run setup again and it activates the Free plan by itself.`,
+            do: `Give the developer this link to claim the workspace with their own email ${token.url} (valid 7 days). Then run setup again and it activates the Free plan by itself.${alertToReminder}`,
           });
         } else {
           steps.push({
@@ -368,12 +396,16 @@ async function setupPass(opts: SetupOptions): Promise<{ report: SetupReport; exi
     try {
       const key = `setup-${createHash('sha256').update(to.toLowerCase()).digest('hex').slice(0, 12)}`;
       const answer = await sendTestAlert(client, to, mailboxId, key);
+      // Molted takes a send to a reserved address like any other. Nobody reads it, and saying
+      // "sent" alone would pass that off as a working alert path.
+      const unread = unreadAddressText(to);
+      const sent = (why: string): Step => (unread ? { id: 'test_alert', status: 'warning', owner: 'agent', why: `${why} ${unread}`, do: REAL_ALERT_TO } : { id: 'test_alert', status: 'done', owner: 'agent', why });
       if (answer.status === 'blocked' && answer.reason === 'duplicate') {
-        steps.push({ id: 'test_alert', status: 'done', owner: 'agent', why: `The test alert to ${to} was already sent by an earlier run.` });
+        steps.push(sent(`The test alert to ${to} was already sent by an earlier run.`));
       } else if (answer.status === 'blocked') {
         steps.push({ id: 'test_alert', status: 'todo', owner: 'agent', why: `Molted blocked the test alert (${answer.reason ?? 'no reason given'}).`, do: `Run \`${CLI_COMMAND} test-alert\` in ten minutes.` });
       } else {
-        steps.push({ id: 'test_alert', status: 'done', owner: 'agent', why: `Sent a test alert to ${to}${answer.status === 'pending_approval' ? ', and Molted holds it for approval in the app' : ''}.` });
+        steps.push(sent(`Sent a test alert to ${to}${answer.status === 'pending_approval' ? ', and Molted holds it for approval in the app' : ''}.`));
       }
     } catch (err) {
       steps.push({ id: 'test_alert', status: 'error', owner: 'agent', why: `The test alert failed. ${describe(err)}`, do: 'Run setup again in a minute.' });
@@ -415,6 +447,8 @@ export interface DoctorOptions {
 /** Read-only: asks Molted with GET only, runs each check once, reads the local database. */
 export async function runDoctor(opts: DoctorOptions): Promise<{ report: DoctorReport; exitCode: 0 | 1 | 2 }> {
   const steps: Step[] = [];
+  const standIn = standInStep(opts.env);
+  if (standIn) steps.push(standIn);
   let moltedReady: boolean | null = null;
 
   const resolved = resolveApiKey(opts.env, opts.dataDir);
@@ -432,7 +466,7 @@ export async function runDoctor(opts: DoctorOptions): Promise<{ report: DoctorRe
           ...(ok ? {} : { do: s.id === 'plan' ? `Run \`${SETUP_COMMAND}\` and follow what it says.` : s.fix ?? (setup.next?.step === s.id ? setup.next.do : 'See the Molted reference at https://molted.email/skill.md.') }),
         });
       }
-      if (!steps.some((s) => s.id === 'credentials')) steps.unshift({ id: 'credentials', status: 'done', owner: 'agent', why: 'The key works.' });
+      if (!steps.some((s) => s.id === 'credentials')) steps.splice(standIn ? 1 : 0, 0, { id: 'credentials', status: 'done', owner: 'agent', why: 'The key works.' });
     } catch (err) {
       const rejected = err instanceof MoltedError && (err.status === 401 || err.status === 403);
       steps.push({ id: 'credentials', status: 'error', owner: 'agent', why: rejected ? `Molted rejected the key. ${describe(err)}` : `Molted could not be asked. ${describe(err)}`, do: rejected ? 'Check MOLTED_API_KEY, or run setup again.' : 'Try again in a minute.' });
@@ -442,7 +476,11 @@ export async function runDoctor(opts: DoctorOptions): Promise<{ report: DoctorRe
   let config: Config | null = null;
   try {
     config = loadConfig(opts.configPath, opts.env);
-    steps.push({ id: 'config', status: 'done', owner: 'agent', why: `The config is valid. It has ${config.checks.length} check${config.checks.length === 1 ? '' : 's'} and alerts go to ${config.alertTo}.` });
+    const valid = `The config is valid. It has ${config.checks.length} check${config.checks.length === 1 ? '' : 's'} and alerts go to ${config.alertTo}.`;
+    const unread = unreadAddressText(config.alertTo);
+    steps.push(unread ? { id: 'config', status: 'warning', owner: 'agent', why: `${valid} ${unread}`, do: REAL_ALERT_TO } : { id: 'config', status: 'done', owner: 'agent', why: valid });
+    const page = configWarnings(config).find((w) => w.field === 'public.pageUrl');
+    if (page) steps.push({ id: 'page_url', status: 'warning', owner: 'agent', why: page.message, do: page.do });
   } catch (err) {
     steps.push({ id: 'config', status: 'error', owner: 'agent', why: err instanceof ConfigError ? `The config is not valid. ${err.message}.` : 'The config could not be read.', do: 'Fix pinger.config.json. A missing ${env:NAME} value belongs in .env.' });
   }

@@ -438,3 +438,47 @@ export function loadConfig(path: string, env: Env): Config {
   }
   return parseConfig(raw, env, { dir: dirname(resolve(path)) });
 }
+
+/**
+ * The reserved part of an address that can never receive mail, or null. The names are the
+ * ones set aside for documentation and testing: example.com, example.net and example.org with
+ * everything under them, and the top-level names .example, .test, .invalid and .localhost.
+ * This knows nothing about any other address: a typo on a real domain passes.
+ */
+export function reservedMailDomain(address: string): string | null {
+  const domain = address.slice(address.lastIndexOf('@') + 1).trim().toLowerCase().replace(/\.$/, '');
+  if (domain === 'localhost') return 'localhost';
+  const second = /(?:^|\.)(example\.(?:com|net|org))$/.exec(domain);
+  if (second) return second[1]!;
+  const top = /\.(example|test|invalid|localhost)$/.exec(domain);
+  return top ? `.${top[1]}` : null;
+}
+
+/** What `setup`, `doctor` and `check` say about an alert address nobody reads. One wording for all three. */
+export function unreadAddressText(address: string): string | null {
+  const reserved = reservedMailDomain(address);
+  return reserved === null ? null : `Mail to that address reaches nobody, because ${reserved} is reserved for examples and tests. No alert sent there will ever be read.`;
+}
+
+export const REAL_ALERT_TO = 'Ask the developer which address should get the alerts, set it as alertTo in pinger.config.json, restart the monitor and run setup again. Setup then sends one test alert there.';
+
+/** Something in a valid config that works and is probably not what the owner wants. Never an error. */
+export interface ConfigWarning {
+  field: string;
+  message: string;
+  do: string;
+}
+
+export function configWarnings(config: Config): ConfigWarning[] {
+  const warnings: ConfigWarning[] = [];
+  const unread = unreadAddressText(config.alertTo);
+  if (unread) warnings.push({ field: 'alertTo', message: `Mail to ${config.alertTo} reaches nobody, because ${reservedMailDomain(config.alertTo)} is reserved for examples and tests. No alert sent there will ever be read.`, do: REAL_ALERT_TO });
+  if (config.public?.subscribers.enabled === true && config.public.pageUrl === null) {
+    warnings.push({
+      field: 'public.pageUrl',
+      message: 'Email subscribers are switched on and public.pageUrl is not set, so the notices carry no link to the status page.',
+      do: 'Set public.pageUrl in pinger.config.json to the address visitors open the status page at, and restart the monitor. Leave it out while that address does not exist yet, and never make one up.',
+    });
+  }
+  return warnings;
+}

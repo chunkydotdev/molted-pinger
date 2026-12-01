@@ -3,7 +3,7 @@
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { runCheck } from './checker.ts';
-import { ConfigError, loadConfig, type Config } from './config.ts';
+import { ConfigError, configWarnings, loadConfig, type Config } from './config.ts';
 import { Monitor } from './daemon.ts';
 import { log } from './log.ts';
 import { MoltedClient, MoltedError, VERSION, resolveBaseUrl } from './molted.ts';
@@ -62,7 +62,9 @@ Environment
   PINGER_TRUST_PROXY Set to 1 only when the public page is reached through a proxy you run, such as the
                      Cloudflare Tunnel. The subscribe box then limits each visitor by the address the
                      proxy reports. Leave it unset on a listener that can be reached directly.
-  MOLTED_BASE_URL    Default https://mailbox.molted.email
+  MOLTED_BASE_URL    Only for testing against a stand-in for Molted, such as the fake server of this
+                     repository. Leave it unset for a real install. Default https://mailbox.molted.email
+                     While it is set, setup and doctor say so in a step named molted_base_url.
 
 Agents: read AGENTS.md for the whole setup.
 `;
@@ -144,8 +146,12 @@ async function cmdCheck(args: string[]): Promise<number> {
   const config = requireConfig(json);
   if (!config) return 1;
   const results = await Promise.all(config.checks.map(async (c) => ({ id: c.id, name: c.name, url: c.displayUrl, ...(await runCheck(c)) })));
+  // Things that work and are probably not meant, such as an alert address nobody reads. They
+  // never change the exit code.
+  const warnings = configWarnings(config);
+  for (const w of warnings) process.stderr.write(`Warning. ${w.message} ${w.do}\n`);
   if (json) {
-    out({ results });
+    out({ results, ...(warnings.length > 0 ? { warnings } : {}) });
   } else {
     for (const r of results) process.stdout.write(`${r.result.padEnd(4)}  ${String(r.latencyMs).padStart(6)} ms  ${r.id.padEnd(20)}  ${r.reason}\n`);
   }
@@ -205,7 +211,8 @@ function cmdIncident(args: string[]): number {
   const answer = (r: PostResult): number => {
     if (!r.ok) return refuse(r.error, r.message);
     // With subscribers on: when the notices leave and to how many people. Without, nothing is said.
-    const notices = loaded ? noticePlanText(loaded.config, loaded.store, r.update, 'cli') : '';
+    // The count in it is the one the monitor last stored, given with its age. Nothing is asked of Molted here.
+    const notices = loaded ? noticePlanText(loaded.config, loaded.store, r.update, 'cli', Date.now()) : '';
     out({ ok: true, post: describePost(r.post), ...(notices ? { notices } : {}) });
     return 0;
   };
