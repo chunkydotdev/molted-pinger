@@ -3,9 +3,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { parseConfig, type Config } from '../src/config.ts';
-import { buildPublicStatus, overallOf, publishedState, renderPublicPage, startPublicServer, type ComponentState, type PublicStatus } from '../src/public.ts';
+import { buildPublicStatus, dayLabel, overallOf, publishedState, renderPublicPage, startPublicServer, uptimeLabel, type ComponentState, type PublicDay, type PublicStatus } from '../src/public.ts';
 import { buildStatus, startServer } from '../src/server.ts';
-import { Store } from '../src/store.ts';
+import { DAY_MS, Store, utcDay } from '../src/store.ts';
+import { fill } from './days.ts';
 import { FAIL, OK, SLOW } from './harness.ts';
 import { tmpDir } from './helpers.ts';
 
@@ -37,13 +38,27 @@ function world(cfg: Config = config()) {
   return { config: cfg, store, set, build, component, cleanup: () => { store.close(); tmp.cleanup(); } };
 }
 
+const TODAY = '2026-11-27';
+const ago = (n: number) => utcDay(T0 - n * DAY_MS);
+
+/** Ninety days written by hand: nothing for 84 days, then one day of each kind, a gap, and today. */
+const DAYS: PublicDay[] = [
+  ...Array.from({ length: 84 }, (_, i): PublicDay => ({ day: ago(89 - i), state: 'no_data', uptime: null, failures: 0, partial: false })),
+  { day: ago(5), state: 'operational', uptime: 100, failures: 0, partial: false },
+  { day: ago(4), state: 'degraded', uptime: 100, failures: 0, partial: true },
+  { day: ago(3), state: 'minor_outage', uptime: 99.31, failures: 12, partial: false },
+  { day: ago(2), state: 'major_outage', uptime: 41.66, failures: 1, partial: false },
+  { day: ago(1), state: 'no_data', uptime: null, failures: 0, partial: false },
+  { day: TODAY, state: 'operational', uptime: 100, failures: 0, partial: false },
+];
+
 /** A model written by hand, for the renderer and the listener. */
 function model(over: Partial<PublicStatus> = {}, page: Partial<PublicStatus['page']> = {}): PublicStatus {
   return {
     generatedAt: '2026-11-27T12:00:00.000Z',
     page: { title: 'Acme status', description: 'How Acme is doing.', url: 'https://acme.example/', accent: '#7c3aed', attribution: true, ...page },
     overall: { state: 'operational', text: 'All systems operational' },
-    groups: [{ name: null, components: [{ name: 'Website', state: 'operational', history: ['operational', 'degraded', 'outage'] }] }],
+    groups: [{ name: null, components: [{ name: 'Website', state: 'operational', history: DAYS, uptime: { percent: 97.91, days: 4, daysWithoutData: 1 } }] }],
     incidents: [],
     ...over,
   };
@@ -119,15 +134,59 @@ test('groups keep the order they first appear in the config, and components keep
   } finally { w.cleanup(); }
 });
 
-test('the history strip is the recent results, oldest first, in public words', () => {
+test('the history is 90 days, oldest first and today last, one word and one figure per day', () => {
   const w = world();
   try {
-    w.store.addResult('web', T0 - 30_000, OK);
-    w.store.addResult('web', T0 - 20_000, SLOW);
-    w.store.addResult('web', T0 - 10_000, FAIL);
-    assert.deepEqual(w.component('Website').history, ['operational', 'degraded', 'outage']);
-    for (let i = 0; i < 60; i++) w.store.addResult('web', T0 - 9_000 + i, OK);
-    assert.equal(w.component('Website').history.length, 40);
+    fill(w.store, 'web', ago(5), { ok: 48 });
+    fill(w.store, 'web', ago(4), { ok: 40, slow: 8, fromHour: 6 });
+    fill(w.store, 'web', ago(3), { ok: 1428, fail: 10 });
+    fill(w.store, 'web', ago(2), { ok: 20, fail: 28 });
+    // Yesterday the monitor was off. Today it is back.
+    w.store.rollupClosedDays(T0);
+    fill(w.store, 'web', TODAY, { ok: 24, toHour: 12 });
+    const c = w.component('Website');
+    assert.equal(c.history.length, 90);
+    assert.equal(c.history[0]!.day, ago(89));
+    assert.equal(c.history[89]!.day, TODAY);
+    assert.ok(c.history.slice(0, 84).every((d) => d.state === 'no_data' && d.uptime === null && d.failures === 0 && !d.partial));
+    assert.deepEqual(c.history.slice(84), [
+      { day: ago(5), state: 'operational', uptime: 100, failures: 0, partial: false },
+      { day: ago(4), state: 'degraded', uptime: 100, failures: 0, partial: true },
+      { day: ago(3), state: 'minor_outage', uptime: 99.3, failures: 10, partial: false },
+      { day: ago(2), state: 'major_outage', uptime: 41.66, failures: 28, partial: false },
+      { day: ago(1), state: 'no_data', uptime: null, failures: 0, partial: false },
+      { day: TODAY, state: 'operational', uptime: 100, failures: 0, partial: false },
+    ]);
+    assert.deepEqual(c.uptime, { percent: 97.63, days: 5, daysWithoutData: 1 });
+    // The other component was never checked: every day is no data and there is no figure.
+    const api = w.component('API');
+    assert.deepEqual([...new Set(api.history.map((d) => d.state))], ['no_data']);
+    assert.equal(api.uptime, null);
+  } finally { w.cleanup(); }
+});
+
+test('LOAD-BEARING: a day the monitor was off is no data on the page and in the JSON, never operational, never in the figure', () => {
+  const w = world();
+  try {
+    fill(w.store, 'web', ago(12), { ok: 48 });
+    fill(w.store, 'web', ago(1), { ok: 48 });
+    w.store.rollupClosedDays(T0);
+    const s = w.build();
+    const c = s.groups.flatMap((g) => g.components).find((k) => k.name === 'Website')!;
+    assert.equal(c.history.filter((d) => d.state === 'operational').length, 2, 'two days were checked, two days are operational');
+    assert.equal(c.history.filter((d) => d.state === 'no_data').length, 88);
+    assert.deepEqual(c.uptime, { percent: 100, days: 2, daysWithoutData: 10 });
+    const html = renderPublicPage(s);
+    const website = html.slice(html.indexOf('Website'), html.indexOf('>API<'));
+    assert.equal((website.match(/<li class="operational/g) ?? []).length, 2);
+    assert.equal((website.match(/<li class="no_data/g) ?? []).length, 88);
+    assert.ok(website.includes(`${ago(5)}, no data`));
+    assert.ok(!website.includes(`${ago(5)}, 100% up`));
+    assert.match(website, /100% uptime over 2 days of data, 10 days without data/);
+    // The component that was never checked says nothing about uptime at all.
+    const api = html.slice(html.indexOf('>API<'), html.indexOf('Past incidents'));
+    assert.doesNotMatch(api, /% up/);
+    assert.equal((api.match(/<li class="no_data/g) ?? []).length, 90);
   } finally { w.cleanup(); }
 });
 
@@ -152,8 +211,14 @@ test('with liveStates off every component is operational and shows no history', 
     w.set('web', 'down');
     w.set('api', 'up', T0 - 10 * INTERVAL);
     const s = w.build();
-    assert.deepEqual(s.groups.flatMap((g) => g.components.map((c) => [c.state, c.history])), [['operational', []], ['operational', []]]);
+    fill(w.store, 'web', ago(1), { ok: 40, fail: 8 });
+    w.store.rollupClosedDays(T0);
+    const s2 = w.build();
+    assert.deepEqual(s.groups.flatMap((g) => g.components.map((c) => [c.state, c.history, c.uptime])), [['operational', [], null], ['operational', [], null]]);
+    assert.deepEqual(s2.groups.flatMap((g) => g.components.map((c) => [c.state, c.history, c.uptime])), [['operational', [], null], ['operational', [], null]], 'a day of failures in the store changes nothing');
     assert.deepEqual(s.overall, { state: 'operational', text: 'All systems operational' });
+    const html = renderPublicPage(s2);
+    assert.doesNotMatch(html, /class="days"|% up|days ago|no data/i, 'no bars, no figure and no legend');
   } finally { w.cleanup(); }
 });
 
@@ -183,8 +248,14 @@ test('the model has an empty incident list, and exactly the fields on the allowl
     assert.deepEqual(Object.keys(s.overall).sort(), ['state', 'text']);
     for (const g of s.groups) {
       assert.deepEqual(Object.keys(g).sort(), ['components', 'name']);
-      for (const c of g.components) assert.deepEqual(Object.keys(c).sort(), ['history', 'name', 'state']);
+      for (const c of g.components) {
+        assert.deepEqual(Object.keys(c).sort(), ['history', 'name', 'state', 'uptime']);
+        assert.equal(c.history.length, 90);
+        for (const d of c.history) assert.deepEqual(Object.keys(d).sort(), ['day', 'failures', 'partial', 'state', 'uptime']);
+        if (c.uptime) assert.deepEqual(Object.keys(c.uptime).sort(), ['days', 'daysWithoutData', 'percent']);
+      }
     }
+    assert.ok(s.groups[0]!.components[0]!.uptime, 'the component that was checked has a figure, so its keys were looked at');
   } finally { w.cleanup(); }
 });
 
@@ -220,7 +291,7 @@ test('a published incident adds exactly these fields to the model, and nothing o
 test('the page shows the title, the overall line, groups, components and an empty incident area', () => {
   const html = renderPublicPage(model({
     overall: { state: 'partial_outage', text: 'Partial outage' },
-    groups: [{ name: 'Platform', components: [{ name: 'API', state: 'outage', history: [] }, { name: 'Queue', state: 'degraded', history: [] }] }, { name: null, components: [{ name: 'Website', state: 'unknown', history: [] }] }],
+    groups: [{ name: 'Platform', components: [{ name: 'API', state: 'outage', history: [], uptime: null }, { name: 'Queue', state: 'degraded', history: [], uptime: null }] }, { name: null, components: [{ name: 'Website', state: 'unknown', history: [], uptime: null }] }],
   }));
   assert.match(html, /<title>Partial outage · Acme status<\/title>/);
   assert.match(html, /<h1[^>]*>Partial outage\.?<\/h1>/);
@@ -235,7 +306,7 @@ test('the page shows the title, the overall line, groups, components and an empt
 
 test('the page escapes the title, the description, group names and component names', () => {
   const x = (s: string) => `<script>alert("${s}")</script>`;
-  const html = renderPublicPage(model({ groups: [{ name: x('group'), components: [{ name: x('name'), state: 'operational', history: [] }] }] }, { title: x('title'), description: x('desc') }));
+  const html = renderPublicPage(model({ groups: [{ name: x('group'), components: [{ name: x('name'), state: 'operational', history: [], uptime: null }] }] }, { title: x('title'), description: x('desc') }));
   assert.doesNotMatch(html, /<script/i);
   for (const s of ['title', 'desc', 'group', 'name']) assert.ok(html.includes(`&lt;script&gt;alert(&quot;${s}&quot;)&lt;/script&gt;`), s);
 });
@@ -292,6 +363,82 @@ test('the renderer links the product only for an http or https address', () => {
     assert.doesNotMatch(html, /javascript:|data:text|acme\.example/, url);
   }
   assert.doesNotMatch(renderPublicPage(model({}, { url: null })), /acme\.example/);
+});
+
+// ---- the daily bars -----------------------------------------------------------
+
+test('a day reads in words: the date, how much of it was up, failures, and what is missing', () => {
+  const d = (over: Partial<PublicDay>): PublicDay => ({ day: '2026-11-30', state: 'operational', uptime: 100, failures: 0, partial: false, ...over });
+  assert.equal(dayLabel(d({}), TODAY), '2026-11-30, 100% up');
+  assert.equal(dayLabel(d({ state: 'minor_outage', uptime: 99.31, failures: 12 }), TODAY), '2026-11-30, 99.31% up, 12 failures');
+  assert.equal(dayLabel(d({ state: 'major_outage', uptime: 41.6, failures: 1 }), TODAY), '2026-11-30, 41.6% up, 1 failure');
+  assert.equal(dayLabel(d({ state: 'degraded' }), TODAY), '2026-11-30, 100% up, slow at times');
+  assert.equal(dayLabel(d({ partial: true }), TODAY), '2026-11-30, 100% up, partial data');
+  assert.equal(dayLabel(d({ state: 'minor_outage', uptime: 98, failures: 3, partial: true }), TODAY), '2026-11-30, 98% up, 3 failures, partial data');
+  assert.equal(dayLabel(d({ day: '2026-11-12', state: 'no_data', uptime: null }), TODAY), '2026-11-12, no data');
+  assert.equal(dayLabel(d({ day: TODAY }), TODAY), '2026-11-27, today so far, 100% up');
+  assert.equal(dayLabel(d({ day: TODAY, state: 'no_data', uptime: null }), TODAY), '2026-11-27, today so far, no data');
+  // A model from anywhere: a state that is not in the vocabulary, or a figure that is not a number, is no data.
+  assert.equal(dayLabel({ day: '<b>', state: 'zzz', uptime: 'x', failures: 'y', partial: 1 } as unknown as PublicDay, TODAY), 'unknown day, no data');
+});
+
+test('the uptime line says what period it covers and which days it leaves out', () => {
+  assert.equal(uptimeLabel({ percent: 99.95, days: 90, daysWithoutData: 0 }, 90), '99.95% uptime in the last 90 days');
+  assert.equal(uptimeLabel({ percent: 99.95, days: 23, daysWithoutData: 0 }, 90), '99.95% uptime over 23 days of data');
+  assert.equal(uptimeLabel({ percent: 100, days: 1, daysWithoutData: 0 }, 90), '100% uptime over 1 day of data');
+  assert.equal(uptimeLabel({ percent: 99.9, days: 23, daysWithoutData: 2 }, 90), '99.9% uptime over 23 days of data, 2 days without data');
+  assert.equal(uptimeLabel({ percent: 0, days: 2, daysWithoutData: 1 }, 90), '0% uptime over 2 days of data, 1 day without data');
+});
+
+test('the page shows 90 bars per component, each with a title and the same words for a screen reader', () => {
+  const html = renderPublicPage(model());
+  const bars = html.match(/<li class="[a-z_ ]+" title="[^"]+"><span class="vh">[^<]+<\/span><\/li>/g) ?? [];
+  assert.equal(bars.length, 90);
+  assert.equal((html.match(/<li\b/g) ?? []).length, 90, 'every bar has both');
+  for (const bar of bars) {
+    const [, title, hidden] = /title="([^"]+)"><span class="vh">([^<]+)</.exec(bar)!;
+    assert.equal(title, hidden);
+    assert.match(title!, /^\d{4}-\d{2}-\d{2}, /);
+  }
+  assert.match(html, /<ol class="days" aria-label="Daily history, oldest day first">/);
+  assert.equal(bars[0], `<li class="no_data" title="${ago(89)}, no data"><span class="vh">${ago(89)}, no data</span></li>`);
+  assert.deepEqual(bars.slice(84).map((b) => /class="([^"]+)" title="([^"]+)"/.exec(b)!.slice(1)), [
+    ['operational', `${ago(5)}, 100% up`],
+    ['degraded partial', `${ago(4)}, 100% up, slow at times, partial data`],
+    ['minor_outage', `${ago(3)}, 99.31% up, 12 failures`],
+    ['major_outage', `${ago(2)}, 41.66% up, 1 failure`],
+    ['no_data', `${ago(1)}, no data`],
+    ['operational', `${TODAY}, today so far, 100% up`],
+  ]);
+  assert.match(html, /97\.91% uptime over 4 days of data, 1 day without data/);
+  assert.match(html, /<span>90 days ago<\/span><span>Today<\/span>/);
+  assert.match(html, /Each bar is one day in UTC\. A short grey bar is a day without data\./);
+});
+
+test('the bars are told apart by more than colour: no data is a stub, a partial day is shorter, and each state has its own rule', () => {
+  const html = renderPublicPage(model());
+  const css = /<style>([\s\S]*?)<\/style>/.exec(html)![1]!;
+  for (const state of ['operational', 'degraded', 'minor_outage', 'major_outage', 'no_data']) assert.ok(css.includes(`.days .${state}`), state);
+  assert.match(css, /\.days \.no_data \{[^}]*height: 4px/);
+  assert.match(css, /\.days \.partial \{[^}]*height: 60%/);
+  assert.match(css, /\.days \{[^}]*display: flex/);
+  assert.match(css, /\.days li \{[^}]*flex: 1 1 0[^}]*min-width: 0/, 'bars shrink to fit a phone, they never push the page wider');
+});
+
+test('a component with no history list or no figure renders without either', () => {
+  const html = renderPublicPage(model({ groups: [{ name: null, components: [{ name: 'Website', state: 'operational', history: [], uptime: null }] }] }));
+  assert.doesNotMatch(html, /class="days"|<li|% up|days ago|Each bar/);
+  const noFigure = renderPublicPage(model({ groups: [{ name: null, components: [{ name: 'Website', state: 'unknown', history: DAYS.map((d) => ({ ...d, state: 'no_data' as const, uptime: null })), uptime: null }] }] }));
+  assert.match(noFigure, /class="days"/);
+  assert.doesNotMatch(noFigure, /% up/, 'no data means no figure, never 100%');
+  assert.match(noFigure, /No data yet\./);
+});
+
+test('the renderer does not trust a day it is handed: markup in it is escaped and an unknown state is no data', () => {
+  const hostile = [{ day: '"><script>alert(1)</script>', state: 'operational" onmouseover="x', uptime: 100, failures: 0, partial: false } as unknown as PublicDay];
+  const html = renderPublicPage(model({ groups: [{ name: null, components: [{ name: 'Website', state: 'operational', history: hostile, uptime: { percent: '<i>' as unknown as number, days: 1, daysWithoutData: 0 } }] }] }));
+  assert.doesNotMatch(html, /<script|onmouseover|<i>/i);
+  assert.match(html, /<li class="no_data" title="unknown day, no data">/);
 });
 
 // ---- the listener -------------------------------------------------------------

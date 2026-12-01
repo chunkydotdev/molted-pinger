@@ -96,7 +96,7 @@ src/cli.ts        command entry (setup, doctor, run, check, test-alert, incident
 src/config.ts     load and validate pinger.config.json
 src/checker.ts    run one HTTP check
 src/state.ts      up / slow / down state machine with thresholds
-src/store.ts      node:sqlite storage (results, incidents, outbox, public posts)
+src/store.ts      node:sqlite storage (results, daily rollups, incidents, outbox, public posts)
 src/molted.ts     Molted HTTP client
 src/setup.ts      idempotent setup and the doctor report
 src/notifier.ts   incidents to emails, outbox retry, caps
@@ -105,6 +105,7 @@ src/posts.ts      incident posts for the public page: what may be posted, the wo
 src/daemon.ts     scheduler: due checks, transitions, incidents, reminders
 src/server.ts     the private status page and JSON API
 src/public.ts     the public status page: its model, HTML and listener
+src/history.ts    90 days of daily history per check, from the rollups and today's results
 src/log.ts        one JSON line per event on stderr
 test/             node:test suites and the fake Molted server
 docs/             design, Molted API notes

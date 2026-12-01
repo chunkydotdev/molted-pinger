@@ -292,7 +292,16 @@ Three things on the page exist so it cannot mislead:
   as up). Typical is the median latency of answers that came back as
   expected. A window that is not full says how much data it has ("over 5
   hours of data"), and a check with no results shows no figure at all, never
-  100%. Results are kept for 7 days.
+  100%. Raw results are kept for 7 days.
+- **Uptime over 30 and 90 days**, from the daily rollups ("History and
+  rollups" below) and today's results. Each is shown only when it holds more
+  results than the figure before it, so a three day old install does not
+  repeat one number four times. It names the days it has ("99.09% up over 28
+  days of data, 2 days without data") and reads "in the last 30 days" only
+  when every day has data. These two figures carry no typical response time:
+  a median of daily medians would not be a median. In `/api/status` they are
+  `uptime.month` and `uptime.quarter` (`percent`, `days`, `daysWithoutData`,
+  `results`), null without data.
 
 The same fields are in `/api/status` (`stale`, `staleMinutes`, `uptime`,
 `recentIncidents`).
@@ -387,7 +396,11 @@ further. The whole shape:
   "page": { "title": "Acme status", "description": null, "url": null, "accent": null, "attribution": true },
   "overall": { "state": "partial_outage", "text": "Partial outage" },
   "groups": [
-    { "name": "Platform", "components": [ { "name": "API", "state": "outage", "history": ["operational", "outage"] } ] }
+    { "name": "Platform", "components": [ {
+      "name": "API", "state": "outage",
+      "history": [ { "day": "2026-11-30", "state": "minor_outage", "uptime": 99.31, "failures": 12, "partial": false } ],
+      "uptime": { "percent": 99.95, "days": 23, "daysWithoutData": 2 }
+    } ] }
   ],
   "incidents": [
     { "id": "3f9a1c2b7d4e", "title": "Outage affecting API", "impact": "outage", "components": ["API"],
@@ -401,8 +414,15 @@ further. The whole shape:
   for down, and `unknown` when the check is stale (the same rule as the
   private page, one shared function) or has never produced a result. A state
   nobody has confirmed is never shown as operational.
-- **History.** The last 40 results the store holds, oldest first, in the same
-  three words. No times, no latencies, no reasons.
+- **History.** 90 UTC days per component, oldest first, today last. Each
+  day is a date, one of `no_data`, `operational`, `degraded`, `minor_outage`
+  or `major_outage`, the share of that day's checks that did not fail, the
+  number of failures, and whether the monitor ran for only part of the day.
+  A day without data has `uptime: null`. No time of day, no response time,
+  no reason. "History and rollups" below has the rules.
+- **Uptime.** One figure per component over the days that have data, with
+  how many days that is and how many were left out. `null` when no day has
+  data. Never 100% by default.
 - **Groups** come in the order they first appear in the config, and
   components keep config order inside a group. Components without a group
   form one group with the name `null`, shown as "Components" when it is the
@@ -415,10 +435,12 @@ further. The whole shape:
   `unknown`), because "All systems operational" would be a claim nobody
   checked. What is known to be wrong comes before what is not known, so a
   slow component beside a blind one reads "Degraded performance".
-- **`liveStates` off.** Components show `operational` and no history,
-  whatever the monitor sees, until a published incident says otherwise.
-  History is hidden as well because a strip of failures beside the word
-  operational would publish exactly what the switch is there to hold back.
+- **`liveStates` off.** Components show `operational`, an empty `history`
+  and `uptime: null`, whatever the monitor sees, until a published incident
+  says otherwise. History is hidden as well because bars of failures beside
+  the word operational would publish exactly what the switch is there to
+  hold back. The rollups are still written, so the history is there the day
+  the switch is turned on.
   `publishedState(checkId, published)` takes the open posts and returns the
   worst impact one of them declares for that check.
 - **`incidents`** holds only what the owner posted ("Publishing incidents"
@@ -710,7 +732,12 @@ body, the header name, the expected body text, `alertTo`, the id and name of
 a check that is not public, the internal id and name of a public check, an
 error reason with a private hostname, a response time, incident refs (open,
 closed, and of a hidden check), an outbox row and its error, the last send
-error, the Molted readiness message, a mute and a processed message id. It
+error, the Molted readiness message, a mute and a processed message id. For
+the daily history it plants three weeks of rollup rows for every check, the
+hidden one included, plus a day of raw results that the store rolls up
+itself. Those rows carry three marked numbers: a median response time
+(7351946), the time of a day's first result, and a failure count that only the
+hidden check has (6143752). It
 then asserts that neither a named needle nor the marker itself appears in the
 public model, the page, the JSON, a 404, a 405, a 500, `/healthz`, or any
 response header.
@@ -755,7 +782,13 @@ The four facts about it:
    loosened to "anything but a fail", or made to let missing authentication
    results through (both reply tests each time, on the forged text). Before
    the code existed the guard could only fail on a missing module, which
-   proves nothing, so these breaks are the evidence.
+   proves nothing, so these breaks are the evidence. For the daily history, six more breaks, one at a
+   time: the day's median response time added to a public day, the time of a
+   day's first result added, the internal check id put into a day, the id
+   written into a bar's label (each failed the 10 state tests that have
+   `liveStates` on), a component made for the check without a `public`
+   block (failed all 20), and bars shown with `liveStates` off (failed the
+   10 tests that have it off).
 2. **What has no branch.** The guard only knows the strings it plants. It
    does not read logs or stderr. It cannot see what the owner writes into
    their own public fields: a secret typed into `title` is published. The
@@ -768,8 +801,11 @@ The four facts about it:
    from the command line are planted in the store directly, so the guard
    does not run the `incident` command itself. It
    says nothing about what can be inferred: with `liveStates` on, the state
-   and the history strip show a failure before the owner says a word, and
-   the number of components is visible. It does not start a listener on a
+   and the daily bars show a failure before the owner says a word, and
+   the number of components is visible. A day's percentage and failure count
+   are public on purpose, and together they give away roughly how often the
+   check runs. The partial flag and the days without data show when the
+   monitor itself was off. It does not start a listener on a
    non-loopback address, and it does not cover the tunnel: a hostname
    pointed at the private port shows a password prompt, and nothing checks
    which port a hostname points at.
@@ -787,7 +823,9 @@ The four facts about it:
    and by `test/public.test.ts`. Posts for several components, posts for a
    check that later left the page, and a slow incident are tested for
    behaviour in `test/public-posts.test.ts` and `test/posts.test.ts`, not
-   for leaks.
+   for leaks. The planted days of the daily history are in the store
+   in all 20. They can only reach the page in the 10 with `liveStates` on,
+   where the guard also checks that they really are shown.
 4. **What invalidates it.** Anything new that the pinger stores or reads and
    the guard does not plant: subscriber addresses in the next slice are the
    first. A new column on a post or an update that `toPublicIncident` starts
@@ -798,6 +836,195 @@ The four facts about it:
    until someone adds it there on purpose. The guard calls
    `buildPublicStatus` itself. That `run` wires the same function to the
    listener is covered by a lighter test of the running process.
+
+## History and rollups
+
+Raw results are kept for 7 days. A public page usually shows 90. So each
+check gets one row per UTC day in `daily_rollups`, and both pages read their
+long history from those rows. The code is `src/store.ts` (the table),
+`src/daemon.ts` (`Monitor.maintain`, when it runs) and `src/history.ts` (what
+a page reads).
+
+### The table
+
+`daily_rollups(check_id, day, results, fails, slow, median_ms, first_at,
+last_at, hours)`, primary key `(check_id, day)`.
+
+- `day` is the UTC day as `YYYY-MM-DD`. A result one millisecond before
+  midnight UTC belongs to the day that is ending.
+- `results`, `fails` and `slow` are counts. `median_ms` is the median latency
+  of the answers that came back as expected (ok or slow), null on a day of
+  nothing but failures.
+- `first_at` and `last_at` are the times of the day's first and last result.
+  `hours` is how many different UTC hours hold at least one result, 24 on a
+  day the monitor ran throughout.
+- `results` must be above zero. The table has a `CHECK` for it. **A day
+  without results has no row.**
+
+An existing database gets the table the next time it is opened, and nothing
+else in it is touched.
+
+### When rollups are written
+
+`Monitor.maintain` runs on every pass of the scheduler and once at start,
+before either page is served. It rolls up:
+
+- on the first pass after a start,
+- on the first pass of every new UTC day,
+- and once more right before each daily prune.
+
+A rollup pass writes a row for every closed day that has raw results and no
+row yet, for every check id found in the results. That one rule is the
+whole backfill. A monitor that was not running at midnight, was restarted,
+or was down for three days catches up on its next start, and an install from
+before this table has its existing week of results rolled up on the first
+start after the update.
+
+- **A row is written once and never rewritten.** A closed day gets no new
+  results, and its raw results may be half pruned by the time anyone looks
+  again. Rolling up twice changes nothing.
+- **The open day is never rolled up.** Today is counted live from the raw
+  results each time a page is built.
+- **Closed days are read from the rows and from nowhere else.** A closed day
+  whose raw results are not rolled up yet (for the second or so between
+  midnight and the next pass) reads as no data. That errs on the safe side.
+- **Rows are kept for 90 days**: today and the 89 days before it. Older rows
+  are deleted in the daily prune.
+- **A check removed from the config keeps its rows** until they age out, and
+  its last days are still rolled up. A check that comes back with the same
+  `id` continues its history. Renaming an `id` starts a new history: the
+  old rows stay under the old id and nothing links the two.
+- A rollup failure is not swallowed. The pass throws, the prune behind it
+  does not run, and the next pass tries again.
+
+### What a page reads
+
+`checkHistory` returns 90 days, oldest first, today last.
+
+- **No data.** A day with no row (or today with no result yet) is `no_data`.
+  It has no percentage, it is never operational, and it adds nothing to any
+  uptime figure. This is the first load-bearing rule of this section.
+- **A check newer than 90 days** has `no_data` for the days before it
+  existed. Those days are not counted as gaps.
+- **A day's state.** Any failure makes the day an outage. It is
+  `major_outage` when fewer than 95% of the day's results were up (more than
+  72 minutes of a full day at any interval) and `minor_outage` otherwise.
+  With no failure, any slow result makes it `degraded`. Otherwise it is
+  `operational`. One slow result is enough for `degraded` and one failure for
+  `minor_outage`: a bar that hides a failure would be the wrong kind of
+  simple, and the label gives the numbers.
+- **A day's percentage** is the share of results that were not failures (slow
+  counts as up), with two decimals. It is cut, not rounded, so a day with a
+  failure never reads 100%. The 24 hour and 7 day figures of the private
+  page are older and still round.
+- **Partial days.** A day is partial when the monitor missed at least one
+  whole UTC hour of it. A check that runs at least every 30 minutes should
+  have a result in each of the 24 hours. A slower check should have as many
+  hours as it has runs in a day, with one hour of slack because its schedule
+  drifts. A check that runs once a day is never partial. The interval used is
+  the one in the config today, which matters only for checks slower than an
+  hour. Counting hours and not results was chosen on purpose: during an
+  outage with long timeouts a check runs less often than its interval says,
+  and that must not read as the monitor being off. A partial day keeps the
+  state its results give it and is marked as partial.
+- **Today** is held to the whole hours that have passed, and is lenient by
+  one hour, because the hour in progress counts when it has a result.
+- **An uptime figure** over several days counts every result once. A partial
+  day weighs less than a full one, and a check whose interval changed weighs
+  its busier days more. `days` is the number of days with data.
+  `daysWithoutData` counts closed days without data from the first day that
+  has any. Today is not counted as a gap while its first result is still to
+  come. With no data at all there is no figure.
+
+### On the public page
+
+The strip of recent results is replaced by 90 bars per component, one per
+day. Operational is green, degraded amber, a minor outage light red and a
+major outage red. It does not rely on colour alone: a day without data is a
+short grey stub, a partial day is a shorter bar, and every bar has a `title`
+and the same words as hidden text for a screen reader ("2026-11-30, 99.31% up,
+12 failures", "2026-11-12, no data", "2026-12-01, today so far, 100% up",
+with "slow at times" and "partial data" where they apply). Under the bars are
+"90 days ago" and "Today", then the figure: "99.95% uptime in the last 90
+days" when every day has data, otherwise "99.95% uptime over 23 days of data,
+2 days without data". A component with no data reads "No data yet." and shows
+no percentage. One line under the components explains the bars.
+
+It is still server-rendered with no script. The bars are a flex row whose
+items may shrink to nothing, so 90 of them fit any width. Measured in headless
+Chrome with the sample page of `test/preview-public.ts`: at 390 pixels each bar
+is 2.6 pixels wide with a 1 pixel gap, at 320 pixels 1.8, at 820 pixels 6.3
+with a 2 pixel gap, and in all three no element reaches past the edge of the
+window.
+
+**What is published and what is not.** Per day: the date, the state, the
+percentage, the number of failures and the partial flag. Not published: the
+median response time, the times of the first and last result, and the counts
+of results and slow results. An owner who lists a component did not ask to
+publish its performance, so response times stay in the store for the
+private side. The `history` field of the public JSON changed shape with this
+(it was a list of words for one day after the first slice shipped), and
+`uptime` is new. With `liveStates` off neither bars nor figure are shown.
+
+### The two rules that carry the weight
+
+**Rule 1. A day without results is never shown as up.** A monitor that was
+off must not paint 90 green days.
+
+1. *How it was driven to fail.* Three breaks, one at a time. A day without a
+   row painted operational: 24 tests failed, among them the three named
+   `LOAD-BEARING` for this rule and the 10 leak guard tests that count the
+   planted days. A 100% figure returned when no day has data: 5 failed. A
+   fallback to operational only for recent closed days without a row: 20
+   failed.
+2. *What has no branch.* The monitor cannot tell its own outage from the
+   target's: a day on which the monitor ran but had no network is a day of
+   failures, not a day without data. A day with a single result is coloured
+   by that one result (and marked partial). The partial rule is approximate
+   for checks slower than 30 minutes, and lenient by an hour for today. Bad
+   system time at the moment of a result files it under the wrong day. Rows
+   are trusted as written: nothing re-derives a row from raw results.
+3. *What share of cases it runs on.* Every day of the 90, for every public
+   component, on the page and in the JSON, and both long figures of the
+   private page. All of them go through `checkHistory` and `uptimeOver`.
+   With `liveStates` off the public page shows no history at all.
+4. *What invalidates it.* A second writer to `daily_rollups` that inserts a
+   row for a day nobody checked (the `CHECK` stops an empty row, not a made
+   up one). A read path that fills gaps, for example a renderer that treats a
+   missing day as fine. A database restored from a backup or edited by hand.
+   A green bar says that the results this monitor recorded that day were
+   good, not that the product was up for people.
+
+**Rule 2. Raw results are pruned only after their day is rolled up.**
+Otherwise the 7 day prune would delete history for good.
+
+It holds twice. `Monitor.maintain` always rolls up before it prunes. And
+`Store.pruneResults` deletes only results whose day has its row, so a caller
+that gets the order wrong keeps the results instead of losing the day.
+
+1. *How it was driven to fail.* Four breaks. The store guard removed: its own
+   test failed (a prune with no rollup deleted 96 results). The rollup call
+   removed from the monitor with the guard on: 6 tests failed, no row was
+   written. Prune first and rollup after with the guard off: 3 failed, the
+   days of a ten day outage were gone. The same order with the guard on: 2
+   failed, and nothing was lost (the old results simply stayed for another
+   day), which is the guard doing its job.
+2. *What has no branch.* Results that disappear some other way: a deleted or
+   corrupt database file, a manual `DELETE`. Rollup rows themselves are
+   deleted after 90 days by design. If rolling up keeps failing, raw results
+   are never pruned and the database grows. Nothing alerts on that. An
+   install from before this table already pruned by time alone, so the
+   oldest of its 7 days may be half gone when it is first rolled up. That
+   day is recorded as it is, and is marked partial when at least an hour of
+   it is missing.
+3. *What share of cases it runs on.* Every prune. There is one call site, and
+   the guard is inside the only statement that deletes results. It covers
+   every check id in the results, including ones the config no longer has.
+4. *What invalidates it.* A new statement that deletes from `results`. A
+   change to how a day is named in SQL without the same change in
+   `utcDay` (one test compares the two at a midnight). Results written with a
+   clock that later jumps back: a row already written for that day is not
+   updated with the late results, and they are pruned with the rest.
 
 ## Docker and the tunnel
 
@@ -833,5 +1060,6 @@ The four facts about it:
 
 Tracked as issues: UI config editor, npm package, published Docker image, more
 check types (TCP, DNS, TLS expiry, JSON assertions), several recipients, SSE
-instead of polling for replies. Of the public status page, subscribers,
-90 days of history and a logo are later slices.
+instead of polling for replies. Of the public status page, subscribers
+and a logo are later slices. Charts of response time and scheduled
+maintenance are not part of it.

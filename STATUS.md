@@ -31,10 +31,27 @@ Last updated: 2026-12-01
   anything, and whether a real mail provider's reply arrives with a DMARC
   `pass` for a publishing command is an assumption
   (`docs/molted-api-notes.md`, 10 and 11). The `incident` commands were not
-  run in Docker. Subscribers (#16), 90 days of history (#17) and a logo
-  (#18) are NOT built: nobody is emailed about a post. The stricter sender
+  run in Docker. Subscribers (#16) and a logo (#18) are NOT built:
+  nobody is emailed about a post. The stricter sender
   check and the leak guard were each broken on purpose and seen to fail
   (`docs/design.md`, "Publishing incidents" and "The leak guard").
+- **Daily rollups and 90 days of history (2026-12-01, #17):** built. One row
+  per check and UTC day in a new `daily_rollups` table, written at start and
+  when a day closes, kept 90 days. Raw results stay 7 days and are pruned
+  only after their day is rolled up. The public page shows 90 daily bars and
+  an uptime figure per component, the public JSON carries the same days,
+  and the private page has 30 and 90 day figures. A day without results is
+  "no data", never up. An existing database gets the table on the next
+  start and its stored week is rolled up then. 304 tests in all with
+  the publishing slice merged. Both
+  load-bearing rules and the new leak guard plants were broken on purpose
+  and seen to fail (`docs/design.md`, "History and rollups").
+- **Not verified for the history:** no install has run across a real midnight
+  or for 90 real days. Every test moves a clock by hand. The width of the 90
+  bars was measured once in headless Chrome at 320, 390 and 820 pixels, on
+  one machine, with the sample page. No screen reader was used on the bars.
+  The upgrade of an existing database was tested against a copy of the old
+  schema, not against a database from a running install.
 - **Not verified for the public page:** nobody has run it behind a real
   hostname or a Cloudflare Tunnel. The compose file was validated with
   `docker compose config` and dummy values, the containers were not

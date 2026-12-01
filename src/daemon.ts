@@ -5,9 +5,11 @@ import type { CheckConfig, Config } from './config.ts';
 import { log } from './log.ts';
 import type { Notifier } from './notifier.ts';
 import { step } from './state.ts';
-import type { Store } from './store.ts';
+import { HISTORY_DAYS, utcDay, type Store } from './store.ts';
 
 const DAY = 86_400_000;
+/** Raw results are kept this long. Daily rollups carry the history after that. */
+const RESULT_KEEP_DAYS = 7;
 
 export class Monitor {
   private config: Config;
@@ -18,6 +20,8 @@ export class Monitor {
   private lastRun = new Map<string, number>();
   private running = new Set<string>();
   private lastPrune = 0;
+  /** The UTC day on which closed days were last rolled up. Null until the first pass. */
+  private rolledUpOn: string | null = null;
 
   constructor(opts: { config: Config; store: Store; notifier: Notifier; check?: (c: CheckConfig) => Promise<CheckResult>; now?: () => number }) {
     this.config = opts.config;
@@ -101,9 +105,28 @@ export class Monitor {
       }
     }));
     this.enqueueReminders();
-    if (now - this.lastPrune > DAY) {
+    this.maintain();
+  }
+
+  /**
+   * Housekeeping, cheap enough for every pass. Closed days are rolled up on the first pass
+   * after a start and on the first pass of every new UTC day, so a monitor that was down at
+   * midnight, or for a week, catches up as soon as it runs. Pruning happens once a day and
+   * always after a rollup: raw results go only when their day has its row.
+   */
+  maintain(): void {
+    const now = this.now();
+    const today = utcDay(now);
+    const pruneDue = now - this.lastPrune > DAY;
+    if (pruneDue || today !== this.rolledUpOn) {
+      const written = this.store.rollupClosedDays(now);
+      this.rolledUpOn = today;
+      if (written > 0) log('rolled_up', { days: written });
+    }
+    if (pruneDue) {
       this.lastPrune = now;
-      this.store.pruneResults(now - 7 * DAY);
+      this.store.pruneResults(now - RESULT_KEEP_DAYS * DAY);
+      this.store.pruneRollups(utcDay(now - (HISTORY_DAYS - 1) * DAY));
       this.store.pruneOutbox(now - 30 * DAY);
     }
   }
