@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseConfig, type Config } from '../src/config.ts';
 import { publishPost, updatePost } from '../src/posts.ts';
@@ -73,7 +74,14 @@ const NEEDLES: Record<string, string> = {
   'the median response time of a day': String(DAY_MEDIAN),
   'the failure count of a day of a check that is not public': String(HIDDEN_DAY_FAILS),
   'the time of the first result of a day': String(DAY_FIRST_AT),
+  'the directory the logo file is in': 'zq-brand-assets',
+  'the name of the logo file': 'zq-mark-file',
 };
+
+// The logo. Its bytes are public, and where it lives on disk is not: the directory and the
+// file name are marked, and so is the temporary directory that stands in for the install.
+const LOGO_FILE = 'zq-brand-assets/zq-mark-file.svg';
+const LOGO_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><rect width="8" height="8" fill="#7c3aed"/></svg>';
 
 type Scenario = 'up' | 'slow' | 'down' | 'stale' | 'never';
 // The first public component has an open post that says "degraded" (see `plant`). With live states
@@ -107,10 +115,12 @@ function rawConfig(pub: Record<string, unknown>) {
 }
 
 /** A store that holds one of everything the private side knows, with the first public check in `scenario`. */
-function plant(scenario: Scenario, pub: Record<string, unknown>): { config: Config; store: Store; cleanup: () => void } {
+function plant(scenario: Scenario, pub: Record<string, unknown>): { config: Config; store: Store; dir: string; cleanup: () => void } {
   const tmp = tmpDir();
   const dbPath = join(tmp.dir, 'pinger.db');
-  const config = parseConfig(rawConfig(pub), ENV);
+  mkdirSync(join(tmp.dir, 'zq-brand-assets'));
+  writeFileSync(join(tmp.dir, LOGO_FILE), LOGO_SVG);
+  const config = parseConfig(rawConfig(pub), ENV, { dir: tmp.dir });
   const store = new Store(dbPath);
   const reason = 'connect ECONNREFUSED zq-db-7.internal.example:5432';
   const result = (kind: 'ok' | 'slow' | 'fail') => ({ result: kind, latencyMs: PRIVATE_LATENCY, reason, status: 200 });
@@ -173,7 +183,7 @@ function plant(scenario: Scenario, pub: Record<string, unknown>): { config: Conf
   assert.ok(updatePost(store, { publicId: past.post.publicId, status: 'resolved', text: PUBLIC_DONE, now: T0 - 3_500_000, source: 'cli' }).ok);
   assert.equal(publishPost(store, config, { checkIds: [hidden], impact: 'outage', text: 'zq hidden post', now: T0, source: 'cli' }).ok, false, 'a check that is not public cannot be posted about');
 
-  return { config, store, cleanup: () => { store.close(); tmp.cleanup(); } };
+  return { config, store, dir: tmp.dir, cleanup: () => { store.close(); tmp.cleanup(); } };
 }
 
 function assertClean(where: string, text: string): void {
@@ -241,6 +251,16 @@ test('the plants are real: the private report and the config carry every kind of
     assert.ok(w.store.openPostForIncident(linked.id), 'the open incident has an open post');
     assert.ok(w.store.hasUpdateFromMessage('zq-publish-message-id'));
   } finally { w.cleanup(); }
+  // The logo: the config as written names the marked directory and file, the file is really there,
+  // and the loaded config holds its bytes.
+  const l = plant('up', { logo: LOGO_FILE });
+  try {
+    const written = JSON.stringify(rawConfig({ logo: LOGO_FILE }));
+    assert.ok(written.includes(NEEDLES['the directory the logo file is in']!) && written.includes(NEEDLES['the name of the logo file']!));
+    assert.equal(readFileSync(join(l.dir, LOGO_FILE), 'utf8'), LOGO_SVG);
+    assert.equal(l.config.public!.logo!.body.toString('utf8'), LOGO_SVG);
+    assert.match(l.dir, /pinger-test-/);
+  } finally { l.cleanup(); }
 });
 
 const FLAGS: Array<[string, Record<string, unknown>]> = [
@@ -248,13 +268,15 @@ const FLAGS: Array<[string, Record<string, unknown>]> = [
   ['liveStates off', { liveStates: false }],
   ['attribution off', { attribution: false }],
   ['liveStates and attribution off', { liveStates: false, attribution: false }],
+  ['a logo', { logo: LOGO_FILE }],
 ];
 
 for (const scenario of ['up', 'slow', 'down', 'stale', 'never'] as Scenario[]) {
   for (const [flagName, flags] of FLAGS) {
     test(`nothing private reaches the public listener: first component ${scenario}, ${flagName}`, async () => {
       const w = plant(scenario, flags);
-      const server = await startPublicServer({ host: '127.0.0.1', port: 0, cacheMs: 0, status: () => buildPublicStatus({ config: w.config, store: w.store, now: T0 }) });
+      const logo = w.config.public!.logo;
+      const server = await startPublicServer({ host: '127.0.0.1', port: 0, cacheMs: 0, status: () => buildPublicStatus({ config: w.config, store: w.store, now: T0 }), ...(logo ? { logo } : {}) });
       try {
         // The model itself, before any rendering.
         const model = buildPublicStatus({ config: w.config, store: w.store, now: T0 });
@@ -287,11 +309,26 @@ for (const scenario of ['up', 'slow', 'down', 'stale', 'never'] as Scenario[]) {
           ['a 404 for a private id', '/zq-hidden-admin', {}],
           ['a 404 under /api', '/api/checks/zq-int-ledger', {}],
           ['a 405', '/api/status', { method: 'POST', body: 'zq-posted-body' }],
+          ['a 404 for the logo by its file name', `/${LOGO_FILE}`, {}],
+          ['a 404 for the logo by its bare name', '/zq-mark-file.svg', {}],
+          ...(logo ? [['the logo', logo.path, {}], ['a HEAD of the logo', logo.path, { method: 'HEAD' }], ['a 405 on the logo', logo.path, { method: 'POST', body: LOGO_FILE }]] as Array<[string, string, RequestInit]> : []),
         ];
         for (const [where, path, init] of requests) {
-          assertClean(`${where} (${scenario}, ${flagName})`, await everything(await fetch(`${server.url}${path}`, init)));
+          const said = await everything(await fetch(`${server.url}${path}`, init));
+          assertClean(`${where} (${scenario}, ${flagName})`, said);
+          assert.ok(!said.includes(w.dir), `the directory of the install leaked into ${where}`);
         }
+        assert.ok(!JSON.stringify(model).includes(w.dir), 'the directory of the install leaked into the public model');
         const html = await (await fetch(`${server.url}/`)).text();
+        // Not vacuous for the logo: with one, the page shows it and the listener serves its bytes.
+        if (logo) {
+          assert.ok(html.includes(`<img class="logo" src="${logo.path}"`), 'the page shows the logo');
+          const served = await fetch(`${server.url}${logo.path}`);
+          assert.equal(served.status, 200);
+          assert.equal(await served.text(), LOGO_SVG);
+        } else {
+          assert.doesNotMatch(html, /<img\b/);
+        }
         assert.match(html, /Payments/, 'the page shows the public name');
         assert.match(html, /Search/);
         if (flags.liveStates !== false) assert.match(html, new RegExp(`title="${ago(20)}, 99\\.79% up, 3 failures"`), 'the page shows the planted day in words');
