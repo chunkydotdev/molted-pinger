@@ -53,6 +53,12 @@ imports carry the `.ts` extension.
 - **A guard gets a test that was seen to fail.** For the bind refusal, the
   auth check, the daily cap, the reply sender check and the env value leak
   check: break the guard, watch its test fail, restore it.
+- **The public page is an allowlist.** `src/public.ts` builds its model field
+  by field and never copies from the private report. Anything new that the
+  pinger stores or reads gets a marked plant in `test/public-leak.test.ts`
+  in the same commit, and a new public field is added to the key list in
+  `test/public.test.ts` on purpose. The two listeners never share a route
+  table.
 - **Secrets stay out of git and out of logs.** `data/signup-pending.json`
   holds a one-time sign-up password only while a sign-up is unfinished; treat
   it like the key. The Molted API key lives in
@@ -89,7 +95,8 @@ src/setup.ts      idempotent setup and the doctor report
 src/notifier.ts   incidents to emails, outbox retry, caps
 src/replies.ts    read replies in incident threads, apply commands
 src/daemon.ts     scheduler: due checks, transitions, incidents, reminders
-src/server.ts     status page and JSON API
+src/server.ts     the private status page and JSON API
+src/public.ts     the public status page: its model, HTML and listener
 src/log.ts        one JSON line per event on stderr
 test/             node:test suites and the fake Molted server
 docs/             design, Molted API notes

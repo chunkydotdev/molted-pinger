@@ -259,6 +259,9 @@ server), `check` (run every check once and print results, no alerts),
 
 ## Status page and auth
 
+This is the private page, for the owner. The public one has its own section
+below.
+
 `run` serves a status page (`/`), a JSON API (`/api/status`) and `/healthz`.
 The page is server-rendered HTML with no client framework and no script: each
 check's state, last latency, a recent history strip, open incidents, and the
@@ -310,6 +313,204 @@ is never passed on.
   used to make the server request arbitrary URLs. The editor and its guard
   are a later issue.
 
+## Public status page
+
+A `public` section in the config switches on a second page that anyone may
+read: the state of the parts of a product, by the names the owner chose. It is
+the first slice of a larger feature. Incident posts written by the owner and
+email subscribers are not built yet, and the page says "No incidents
+reported." until they are.
+
+Without the section nothing changes: no listener, no log line, and the
+variables below are not read.
+
+### Config
+
+```json
+{
+  "public": {
+    "title": "Acme status",
+    "description": "Live state of the Acme website and API.",
+    "url": "https://acme.example/",
+    "liveStates": true,
+    "attribution": true,
+    "accent": "#7c3aed"
+  },
+  "checks": [
+    { "id": "api-health", "name": "API health", "url": "https://api.example.com/health",
+      "public": { "name": "API", "group": "Platform" } },
+    { "id": "internal-queue", "name": "Queue depth", "url": "https://api.example.com/internal/queue" }
+  ]
+}
+```
+
+- A check is public only if it has its own `public` block. A check without
+  one never appears, so a new internal check cannot show up by accident.
+- `public.title` is required, one line, at most 80 characters.
+  `description` is one line of at most 300. `url` is the product's own site,
+  `http` or `https`, with no username or password. `accent` is a hex colour,
+  `#rgb` or `#rrggbb`, and nothing else: it is written into a style sheet.
+  `liveStates` and `attribution` are `true` or `false`, both default `true`.
+- A check's `public.name` is required in the block (one line, at most 100
+  characters). `public.group` is optional (at most 60).
+- Unknown fields are errors here too.
+
+Decisions the issue left open:
+
+- **Public fields are never filled from the environment.** `${env:NAME}` in
+  a public field stays as written. Nothing resolved can arrive on the page
+  through them.
+- **A `public` section needs at least one public check**, and a check's
+  `public` block needs the section. Both are config errors. An empty page
+  could only say all is well about nothing, and a block without the section
+  would be a page the owner thinks exists.
+- **A name is unique within its group.** Two components that read the same
+  cannot be told apart by a visitor.
+- **The example config stays private.** `pinger.config.example.json` has no
+  `public` section, because copying an example must not publish anything.
+  The public variant is `pinger.config.public.example.json`.
+
+### The model
+
+`buildPublicStatus` in `src/public.ts` writes a new object field by field. It
+is never a copy of the private report with fields removed. Every value in it
+is a field of the `public` config, a word from a fixed vocabulary, or the time
+of the report. A check's id is used to look its results up and goes no
+further. The whole shape:
+
+```json
+{
+  "generatedAt": "2026-12-01T12:00:00.000Z",
+  "page": { "title": "Acme status", "description": null, "url": null, "accent": null, "attribution": true },
+  "overall": { "state": "partial_outage", "text": "Partial outage" },
+  "groups": [
+    { "name": "Platform", "components": [ { "name": "API", "state": "outage", "history": ["operational", "outage"] } ] }
+  ],
+  "incidents": []
+}
+```
+
+- **Component state.** `operational` for up, `degraded` for slow, `outage`
+  for down, and `unknown` when the check is stale (the same rule as the
+  private page, one shared function) or has never produced a result. A state
+  nobody has confirmed is never shown as operational.
+- **History.** The last 40 results the store holds, oldest first, in the same
+  three words. No times, no latencies, no reasons.
+- **Groups** come in the order they first appear in the config, and
+  components keep config order inside a group. Components without a group
+  form one group with the name `null`, shown as "Components" when it is the
+  only one and "Other" otherwise.
+- **Overall line.** "Major outage" when every public component is down,
+  "Partial outage" when some are, then "Degraded performance", then "Status
+  unknown" when nothing fresh is known, and "All systems operational" only
+  when every component is. One case the issue did not name: some components
+  operational and some unknown. That reads "Status partly unknown" (state
+  `unknown`), because "All systems operational" would be a claim nobody
+  checked. What is known to be wrong comes before what is not known, so a
+  slow component beside a blind one reads "Degraded performance".
+- **`liveStates` off.** Components show `operational` and no history,
+  whatever the monitor sees, until a published incident says otherwise.
+  History is hidden as well because a strip of failures beside the word
+  operational would publish exactly what the switch is there to hold back.
+  Publishing is a later slice, so today that means operational. The seam is
+  `publishedState(checkId, published)`: it takes the published incidents
+  and returns the worst impact an unresolved one declares for that check.
+  `buildPublicStatus` already accepts `published` and nothing passes it yet.
+- **`incidents`** is always empty in this slice. The monitor's own incidents
+  are private and are never copied into it.
+
+### The page
+
+Server-rendered HTML with no script, the same look as the private page (black
+on white, hairline cards, the serif headline with the lilac light behind it).
+The owner's `title` is the page's name and the overall line is the headline.
+The accent colour is used in two places only: a dot beside the title and a
+thin rule along the top. The page may be indexed (`robots` is `index,
+follow`; the private page stays `noindex`), refreshes itself every 60
+seconds, loads nothing from another host, and its outbound links carry
+`rel="noreferrer noopener"`.
+
+With `attribution` on, the footer reads "Open source status page by
+molted.email" with links to molted.email and the repository. With it off the
+page does not mention Molted at all.
+
+The renderer checks the accent and the product link again before it writes
+them, although the config already did. It is exported and takes a model, so
+it does not trust where the model came from.
+
+### The public listener
+
+Its own listener with its own route table, in `src/public.ts`.
+`PINGER_PUBLIC_HOST` (default `127.0.0.1`) and `PINGER_PUBLIC_PORT` (default
+8378). It is started by `run` only when the config has a `public` section.
+
+- `GET /` is the page, `GET /api/status` is the model above as JSON, and
+  `GET /healthz` answers `{"ok":true}`. `HEAD` works on all three. Any other
+  path is 404 and any other method is 405. Paths are matched exactly.
+- No password and no bind guard, on any address. It can only serve a public
+  model, so there is nothing to gate. The private server keeps its rule
+  unchanged.
+- The two servers share no route table and no handler. Both have a `/`, an
+  `/api/status` and a `/healthz`, and each answers with its own shape.
+- The model is built at most once every 5 seconds. Anyone can call this
+  listener, and it must not be a way to make the database work. Responses
+  carry `cache-control: public, max-age=30`.
+- An error while building the status answers 500 with a fixed sentence.
+- `PINGER_PUBLIC_PORT` equal to `PINGER_PORT` is refused at start. If the
+  public port cannot be bound, `run` stops with an error instead of running
+  without the page the config asked for.
+
+### The leak guard
+
+`test/public-leak.test.ts`. It builds a config and a database that hold one
+of everything private, each with the marker `zq` in it: check URLs with
+userinfo, paths and query strings, `${env:}` secrets in a URL, a header and a
+body, the header name, the expected body text, `alertTo`, the id and name of
+a check that is not public, the internal id and name of a public check, an
+error reason with a private hostname, a response time, incident refs (open,
+closed, and of a hidden check), an outbox row and its error, the last send
+error, the Molted readiness message, a mute and a processed message id. It
+then asserts that neither a named needle nor the marker itself appears in the
+public model, the page, the JSON, a 404, a 405, a 500, `/healthz`, or any
+response header.
+
+The four facts about it:
+
+1. **How it was driven to fail.** Twice. First, before the allowlist existed,
+   with a model that copied the private report's row for each check and
+   deleted `url` and `id`: all 20 state tests failed on the error reason with
+   the private hostname. Second, after the code was done, by breaking it on
+   purpose one change at a time: the internal id passed into a component,
+   the last error reason passed through, private checks listed, a 404 that
+   echoed the path, a response header carrying `alertTo` (each failed all 20
+   state tests), and a 500 that echoed the error (failed its own test). A
+   first test proves the plants are real: the private report and the config
+   do contain the needles.
+2. **What has no branch.** The guard only knows the strings it plants. It
+   does not read logs or stderr. It cannot see what the owner writes into
+   their own public fields: a secret typed into `title` is published. It
+   says nothing about what can be inferred: with `liveStates` on, the state
+   and the history strip show a failure before the owner says a word, and
+   the number of components is visible. It does not start a listener on a
+   non-loopback address, and it does not cover the tunnel: a hostname
+   pointed at the private port shows a password prompt, and nothing checks
+   which port a hostname points at.
+3. **What share of states it runs on.** Five states of one public component
+   (up, slow, down, stale, never checked) times four switch settings
+   (`liveStates` and `attribution` on and off): all 20. Around it the world
+   is fixed: a second public component that is always operational, a hidden
+   check that is always down, one outbox row, one mute. Combinations of
+   several components in different states are not enumerated, and
+   `description`, `url` and `accent` are always set.
+4. **What invalidates it.** Anything new that the pinger stores or reads and
+   the guard does not plant: owner-written incident text and subscriber
+   addresses in the next slices are the first two. A new field in the public
+   model, a new route or a new response header on the public listener. A
+   second test pins the exact key list of the model, so a new field fails
+   until someone adds it there on purpose. The guard calls
+   `buildPublicStatus` itself. That `run` wires the same function to the
+   listener is covered by a lighter test of the running process.
+
 ## Docker and the tunnel
 
 - `Dockerfile`: `node:24.22.1-alpine`, no install step, user `node`, `/data`
@@ -317,7 +518,9 @@ is never passed on.
   `/config/pinger.config.json`. The container listens on `0.0.0.0`, so it
   does not start without `PINGER_PASSWORD`.
 - `docker-compose.yml` publishes the port on `127.0.0.1` only and refuses to
-  start without `PINGER_PASSWORD`. Data is in the named volume `pinger-data`,
+  start without `PINGER_PASSWORD`. It publishes the public page's port 8378
+  the same way, and the image sets `PINGER_PUBLIC_HOST=0.0.0.0`. Nothing
+  listens on 8378 unless the config has a `public` section. Data is in the named volume `pinger-data`,
   so `setup`, `doctor` and `test-alert` run inside the container
   (`docker compose run --rm pinger setup --email ...`).
 - **Cloudflare Tunnel (optional).** `docker compose --profile tunnel up -d`
@@ -328,6 +531,10 @@ is never passed on.
   only gate unless Cloudflare Access is put in front of the hostname.
   Creating the tunnel and its public hostname happens in the developer's
   Cloudflare account. The pinger does not check that the tunnel works.
+- **A hostname for the public status page** points at `http://pinger:8378`.
+  One tunnel can carry both: `status.example.com` to 8378 with no gate, and
+  another hostname to 8377 behind the password. Pointing the public hostname
+  at 8377 by mistake shows a password prompt, not private data.
 - A missing `TUNNEL_TOKEN` fails in a small `tunnel-token-check` service that
   `cloudflared` waits for, with a clear message. A required-variable check
   (`${TUNNEL_TOKEN:?}`) on the `cloudflared` service itself was tried and
@@ -337,5 +544,6 @@ is never passed on.
 ## Out of scope for v1
 
 Tracked as issues: UI config editor, npm package, published Docker image, more
-check types (TCP, DNS, TLS expiry, JSON assertions), public status page,
-several recipients, SSE instead of polling for replies.
+check types (TCP, DNS, TLS expiry, JSON assertions), several recipients, SSE
+instead of polling for replies. Of the public status page, published
+incidents, subscribers, 90 days of history and a logo are later slices.

@@ -7,8 +7,9 @@ import { Monitor } from './daemon.ts';
 import { log } from './log.ts';
 import { MoltedClient, MoltedError, VERSION, resolveBaseUrl } from './molted.ts';
 import { Notifier } from './notifier.ts';
+import { buildPublicStatus, startPublicServer } from './public.ts';
 import { ReplyPoller } from './replies.ts';
-import { STARTED_KEY, BindRefusedError, assertBindAllowed, buildStatus, startServer } from './server.ts';
+import { STARTED_KEY, BindRefusedError, assertBindAllowed, buildStatus, startServer, type RunningServer } from './server.ts';
 import { HEARTBEAT_KEY, resolveApiKey, runDoctor, runSetup } from './setup.ts';
 import { Store } from './store.ts';
 
@@ -23,6 +24,7 @@ Commands
         [--wait-timeout <seconds>]
   doctor                    Read-only report: Molted, config, checks, daemon, outbox. Prints JSON.
   run                       The monitor: scheduler, alerts, reply reader, status page.
+                            With a "public" section in the config, also the public status page.
   check [--json]            Run every check once and print the results. Sends nothing.
   test-alert [--json]       Send one test alert to alertTo.
 
@@ -36,6 +38,8 @@ Environment
   PINGER_HOST        Bind address. Default 127.0.0.1
   PINGER_PORT        Port. Default 8377
   PINGER_PASSWORD    Required for any bind address other than loopback.
+  PINGER_PUBLIC_HOST Bind address of the public status page. Default 127.0.0.1
+  PINGER_PUBLIC_PORT Port of the public status page. Default 8378. Used only with a "public" section.
   MOLTED_BASE_URL    Default https://mailbox.molted.email
 
 Agents: read AGENTS.md for the whole setup.
@@ -166,6 +170,20 @@ async function cmdRun(): Promise<number> {
   }
   const config = requireConfig(false);
   if (!config) return 1;
+  // The public listener exists only when the config has a public section. Without one,
+  // its variables are not even read.
+  const publicHost = env.PINGER_PUBLIC_HOST || '127.0.0.1';
+  const publicPort = env.PINGER_PUBLIC_PORT === undefined || env.PINGER_PUBLIC_PORT === '' ? 8378 : Number(env.PINGER_PUBLIC_PORT);
+  if (config.public) {
+    if (!Number.isInteger(publicPort) || publicPort < 0 || publicPort > 65535) {
+      process.stderr.write('PINGER_PUBLIC_PORT must be a port number.\n');
+      return 1;
+    }
+    if (publicPort !== 0 && publicPort === port) {
+      process.stderr.write('PINGER_PUBLIC_PORT must differ from PINGER_PORT. The public page and the private page never share a listener.\n');
+      return 1;
+    }
+  }
   const molted = requireClient(false);
   if (!molted) return 1;
 
@@ -178,6 +196,18 @@ async function cmdRun(): Promise<number> {
   store.setMeta(STARTED_KEY, Date.now());
   const server = await startServer({ host, port, password, status: () => buildStatus({ config, store, now: Date.now() }) });
   log('started', { url: server.url, checks: config.checks.length, auth: password ? 'basic' : 'none (loopback only)' });
+  let publicServer: RunningServer | null = null;
+  if (config.public) {
+    try {
+      publicServer = await startPublicServer({ host: publicHost, port: publicPort, status: () => buildPublicStatus({ config, store, now: Date.now() }) });
+    } catch {
+      await server.close();
+      store.close();
+      process.stderr.write('The public status page could not listen on PINGER_PUBLIC_HOST and PINGER_PUBLIC_PORT. Is the port in use?\n');
+      return 1;
+    }
+    log('public_started', { url: publicServer.url, components: config.checks.filter((c) => c.public).length });
+  }
 
   const refreshMolted = async () => {
     try {
@@ -231,7 +261,7 @@ async function cmdRun(): Promise<number> {
       stopping = true;
       clearInterval(loop);
       log('stopping', { signal });
-      void server.close().then(() => {
+      void Promise.all([server.close(), publicServer?.close()]).then(() => {
         const wait = setInterval(() => {
           if (busy) return;
           clearInterval(wait);

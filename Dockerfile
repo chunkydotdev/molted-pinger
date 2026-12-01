@@ -4,6 +4,8 @@ FROM node:24.22.1-alpine
 ENV NODE_ENV=production \
     PINGER_HOST=0.0.0.0 \
     PINGER_PORT=8377 \
+    PINGER_PUBLIC_HOST=0.0.0.0 \
+    PINGER_PUBLIC_PORT=8378 \
     PINGER_DATA_DIR=/data \
     PINGER_CONFIG=/config/pinger.config.json
 
@@ -15,7 +17,9 @@ COPY src ./src
 RUN mkdir -p /data /config && chown -R node:node /data /config
 USER node
 VOLUME /data
-EXPOSE 8377
+# 8377 is the private page. 8378 is the public status page, and only listens when the
+# config has a "public" section.
+EXPOSE 8377 8378
 
 # /healthz is the one route without auth. It only says the process is up.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \

@@ -15,12 +15,19 @@ services:
     ports:
       # Published on this machine only. Change 127.0.0.1 only if you mean to expose it.
       - "127.0.0.1:${PINGER_PUBLISH_PORT:-8377}:8377"
+      # The public status page. Nothing listens here unless the config has a "public" section.
+      # It has no password, because it shows only what the config declares public.
+      - "127.0.0.1:${PINGER_PUBLIC_PUBLISH_PORT:-8378}:8378"
     volumes:
       - pinger-data:/data
       - ./pinger.config.json:/config/pinger.config.json:ro
 
-  # Optional. Makes the status page reachable from the internet through Cloudflare.
-  # It needs no host port: it dials out to Cloudflare and reaches the pinger at http://pinger:8377.
+  # Optional. Makes a page reachable from the internet through Cloudflare.
+  # It needs no host port: it dials out to Cloudflare and reaches the pinger on the compose network.
+  # Which page a hostname shows is set on the tunnel's public hostname in Cloudflare:
+  #   http://pinger:8378   the public status page (for example status.example.com)
+  #   http://pinger:8377   the private page, behind PINGER_PASSWORD
+  # A hostname meant for the public page must point at 8378, never at 8377.
   cloudflared:
     profiles: ["tunnel"]
     image: cloudflare/cloudflared:2026.11.1

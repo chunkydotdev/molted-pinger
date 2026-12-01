@@ -34,12 +34,28 @@ export interface CheckConfig {
   recoverAfter: number;
   slowAfter: number;
   remindEveryMinutes: number;
+  /** How this check appears on the public status page. Null means it never appears there. */
+  public: { name: string; group: string | null } | null;
+}
+
+/** The public status page. Every field here is meant to be shown to anyone. */
+export interface PublicConfig {
+  title: string;
+  description: string | null;
+  /** The product's own site, http or https, normalised. */
+  url: string | null;
+  liveStates: boolean;
+  attribution: boolean;
+  /** A CSS hex colour, lowercase, or null. */
+  accent: string | null;
 }
 
 export interface Config {
   alertTo: string;
   limits: { maxEmailsPerDay: number };
   checks: CheckConfig[];
+  /** Null means there is no public page and no public listener. */
+  public: PublicConfig | null;
 }
 
 type Env = Record<string, string | undefined>;
@@ -58,7 +74,8 @@ type Tunable = keyof typeof TUNABLES;
 const TUNABLE_KEYS = Object.keys(TUNABLES) as Tunable[];
 
 const METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'];
-const CHECK_KEYS = new Set(['id', 'name', 'url', 'method', 'headers', 'body', 'expect', ...TUNABLE_KEYS]);
+const CHECK_KEYS = new Set(['id', 'name', 'url', 'method', 'headers', 'body', 'expect', 'public', ...TUNABLE_KEYS]);
+const HEX_COLOUR = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
 const ENV_REF = /\$\{env:([A-Za-z_][A-Za-z0-9_]*)\}/g;
 const EMAIL = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
 
@@ -123,9 +140,57 @@ function displayUrlOf(template: string): string {
     .replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/]*@/i, '$1');
 }
 
+/** One line of visible text. No control characters, so nothing can break out of a line. */
+function oneLine(raw: unknown, max: number, field: string): string {
+  if (typeof raw !== 'string' || !raw.trim() || raw.length > max || /[\u0000-\u001f\u007f]/.test(raw)) {
+    fail(field, `must be one line of text, at most ${max} characters`);
+  }
+  return raw.trim();
+}
+
+/**
+ * The `public` section. Its values are public by declaration and are taken as written:
+ * `${env:NAME}` is never resolved here, so no secret can arrive through them.
+ */
+function parsePublic(raw: unknown): PublicConfig {
+  if (!isObject(raw)) fail('public', 'must be an object');
+  noUnknownKeys(raw, ['title', 'description', 'url', 'liveStates', 'attribution', 'accent'], 'public.');
+  const title = oneLine(raw.title, 80, 'public.title');
+  const description = raw.description === undefined ? null : oneLine(raw.description, 300, 'public.description');
+
+  let url: string | null = null;
+  if (raw.url !== undefined) {
+    const problem = 'must be an http or https URL without a username or password';
+    if (typeof raw.url !== 'string' || raw.url.length > 2000 || /[\s\u0000-\u001f\u007f"'<>`\\]/.test(raw.url)) fail('public.url', problem);
+    let parsed: URL | null = null;
+    try {
+      parsed = new URL(raw.url);
+    } catch {
+      parsed = null;
+    }
+    if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.username || parsed.password) fail('public.url', problem);
+    url = parsed.href;
+  }
+
+  const flag = (key: 'liveStates' | 'attribution'): boolean => {
+    const v = raw[key];
+    if (v === undefined) return true;
+    if (typeof v !== 'boolean') fail(`public.${key}`, 'must be true or false');
+    return v;
+  };
+
+  let accent: string | null = null;
+  if (raw.accent !== undefined) {
+    if (typeof raw.accent !== 'string' || !HEX_COLOUR.test(raw.accent)) fail('public.accent', 'must be a hex colour such as "#7c3aed"');
+    accent = raw.accent.toLowerCase();
+  }
+  return { title, description, url, liveStates: flag('liveStates'), attribution: flag('attribution'), accent };
+}
+
 export function parseConfig(raw: unknown, env: Env): Config {
   if (!isObject(raw)) throw new ConfigError('config must be a JSON object');
-  noUnknownKeys(raw, ['alertTo', 'defaults', 'limits', 'checks'], '');
+  noUnknownKeys(raw, ['alertTo', 'defaults', 'limits', 'checks', 'public'], '');
+  const pub = raw.public === undefined ? null : parsePublic(raw.public);
 
   if (typeof raw.alertTo !== 'string' || !EMAIL.test(raw.alertTo)) fail('alertTo', 'must be one email address');
   const alertTo = raw.alertTo;
@@ -148,6 +213,7 @@ export function parseConfig(raw: unknown, env: Env): Config {
 
   if (!Array.isArray(raw.checks) || raw.checks.length === 0) fail('checks', 'must be a list with at least one check');
   const seen = new Set<string>();
+  const seenPublic = new Set<string>();
   const checks = raw.checks.map((c: unknown, i: number): CheckConfig => {
     const f = `checks[${i}]`;
     if (!isObject(c)) fail(f, 'must be an object');
@@ -204,6 +270,20 @@ export function parseConfig(raw: unknown, env: Env): Config {
     const t = {} as Record<Tunable, number>;
     for (const key of TUNABLE_KEYS) t[key] = tunable(c[key], key, `${f}.${key}`) ?? defaults[key];
 
+    let shown: CheckConfig['public'] = null;
+    if (c.public !== undefined) {
+      if (!isObject(c.public)) fail(`${f}.public`, 'must be an object');
+      if (!pub) fail(`${f}.public`, 'needs the top-level public section');
+      noUnknownKeys(c.public, ['name', 'group'], `${f}.public.`);
+      shown = {
+        name: oneLine(c.public.name, 100, `${f}.public.name`),
+        group: c.public.group === undefined ? null : oneLine(c.public.group, 60, `${f}.public.group`),
+      };
+      const key = JSON.stringify([shown.group, shown.name]);
+      if (seenPublic.has(key)) fail(`${f}.public.name`, 'must be unique within its group, and another check already uses it');
+      seenPublic.add(key);
+    }
+
     return {
       id: c.id,
       name: c.name.trim(),
@@ -214,10 +294,14 @@ export function parseConfig(raw: unknown, env: Env): Config {
       body,
       expect: { status, bodyIncludes: bodyIncludes ?? null },
       ...t,
+      public: shown,
     };
   });
 
-  return { alertTo, limits: { maxEmailsPerDay: cap }, checks };
+  // A page with nothing on it could only say "all is well" about nothing.
+  if (pub && seenPublic.size === 0) fail('public', 'needs at least one check with a public block');
+
+  return { alertTo, limits: { maxEmailsPerDay: cap }, checks, public: pub };
 }
 
 export function loadConfig(path: string, env: Env): Config {
