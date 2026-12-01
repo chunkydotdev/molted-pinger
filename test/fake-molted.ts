@@ -20,7 +20,10 @@ export interface FakeMessage {
   createdAt: string;
   flags: string[];
   injectionRisk: string | null;
-  dmarc?: string;
+  /** The DMARC result the receiving provider stored. null means the results carry no DMARC verdict. */
+  dmarc?: string | null;
+  /** True when no authentication results were stored at all: the thread read then has no `emailAuth`. */
+  noAuth?: boolean;
   headers?: Record<string, string>;
 }
 
@@ -133,7 +136,7 @@ export class FakeMolted {
   }
 
   /** An inbound message that joined a thread (by Message-ID, or From plus a DMARC pass). */
-  addInbound(threadId: string, m: { from: string; text: string; flags?: string[]; injectionRisk?: string; subject?: string; dmarc?: string }): FakeMessage {
+  addInbound(threadId: string, m: { from: string; text: string; flags?: string[]; injectionRisk?: string; subject?: string; dmarc?: string | null; noAuth?: boolean }): FakeMessage {
     const t = this.threads.get(threadId);
     if (!t) throw new Error(`no thread ${threadId}`);
     const msg: FakeMessage = {
@@ -152,7 +155,9 @@ export class FakeMolted {
       // A reply with nothing instruction-like in it has risk "none" and no flag.
       flags: [...(m.flags ?? []), ...((m.injectionRisk ?? 'low') !== 'none' ? ['injection_risk'] : [])],
       injectionRisk: m.injectionRisk ?? 'low',
-      dmarc: m.dmarc ?? 'pass',
+      // `dmarc: null` is a stored result without a DMARC verdict. `noAuth` is no stored result at all.
+      dmarc: m.dmarc === undefined ? 'pass' : m.dmarc,
+      noAuth: m.noAuth === true,
     };
     t.messages.push(msg);
     t.status = 'open';
@@ -572,7 +577,9 @@ export class FakeMolted {
         agentGuidance: {
           injectionRisk: m.injectionRisk, contentTrust: m.direction === 'inbound' ? 'untrusted' : 'tenant',
           recommendedIsolation: m.injectionRisk === 'high', flags: m.flags,
-          emailAuth: m.direction === 'inbound' ? { spf: 'pass', dkim: 'pass', dmarc: m.dmarc ?? 'pass' } : undefined,
+          emailAuth: m.direction === 'inbound' && !m.noAuth
+            ? m.dmarc === null ? { spf: null, dkim: null, dmarc: null } : { spf: 'pass', dkim: 'pass', dmarc: m.dmarc === undefined ? 'pass' : m.dmarc }
+            : undefined,
           safety: { verdict: 'clean', action: 'deliver', signals: [] },
         },
         attachments: [],
