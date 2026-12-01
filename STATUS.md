@@ -4,6 +4,37 @@ Last updated: 2026-12-01
 
 ## Where it stands
 
+- **The public status page, verified against production Molted
+  (2026-12-01).** One live run on a real Free workspace, with a person
+  doing the human steps from Gmail:
+  - `setup` created the list, the confirmation template and the journey,
+    and activated it. `doctor` was green, and its budget step read real
+    numbers (40 an hour, 20 a day for a workspace in its first week).
+  - A subscription through the page's own form reached Molted. The
+    confirmation email arrived in the inbox, and pressing Confirm on
+    Molted's page made the address active.
+  - A forced outage alerted the owner and published nothing by itself.
+  - `publish <text>` by reply from Gmail passed the stricter sender check
+    and posted. The answer in the thread said when the notice would leave
+    and to how many addresses. The notice left after the two minute hold
+    and arrived in the inbox.
+  - `update monitoring <text>` posted and its notice arrived. `undo`, sent
+    after the hold, removed the update from the page and reported that its
+    notice had already gone.
+  - The recovery did not close the post. `resolve <text>` in the thread of
+    the recovered incident closed it, the page read "All systems
+    operational", and the third notice arrived.
+  - Three notices and one confirmation, all in the Gmail inbox, none in
+    spam.
+- **Still not verified against production:** `undo` inside the hold (a
+  notice cancelled before it leaves), the unsubscribe link of a notice,
+  a refused publishing reply and its one private answer, the `incident`
+  commands against a running production install, a logo, fonts or a
+  stylesheet on a hosted page, a real hostname or tunnel with
+  `PINGER_TRUST_PROXY`, the Docker forms, more than one subscriber, and a
+  monitor left running across midnight or for days. Where a paragraph
+  below says "not verified against production" about something in the
+  list above this one, the list above is the newer statement.
 - **Repo:** public since 2026-11-28, `chunkydotdev/molted-pinger`.
 - **Built:** v1 as in `docs/design.md`. Config, checker, state machine,
   SQLite store, Molted client, outbox notifier, reply commands, `setup`,
@@ -137,10 +168,8 @@ Last updated: 2026-12-01
   the docs were produced by the real commands against the in-repo fake.
   The Docker forms and the Cloudflare steps were again not run, and the
   rule that a later line in `.env` wins was checked with Node only.
-- **NOT DONE of #18: the live run.** Nothing of the public page has run
-  against production Molted. No subscription, no confirmation, no publish
-  by reply, no notice and no resolve. That run needs a person and is the
-  next step.
+- **The live run of #18 is done (2026-12-01).** See the first point of
+  this section for what it covered and what it did not.
 - **Three faults found while checking the docs against the tool, fixed
   (2026-12-01, #18):** `setup` used to treat a config that did not load as
   a config that was not there, skipped the subscriber step and exited 0. It
@@ -176,8 +205,9 @@ Last updated: 2026-12-01
   Assumptions). The subscribe box was looked at once in headless Chrome at
   900 pixels with the sample page. The "check your inbox" page was not
   looked at in a browser. `PINGER_TRUST_PROXY` was never run behind a real
-  proxy or tunnel. Do not switch subscribers on for a real page before the
-  live run in #18.
+  proxy or tunnel. The live run of 2026-12-01 settled the first four of
+  these for one subscriber (see the top of this section). The unsubscribe
+  link and a real proxy are still open.
 - **Known limits of subscribers:** the reserve is a number, not a
   forecast, and it sees sends by anything else in the workspace up to a
   minute late. Whether `alertTo` is a verified team address, whose sends
