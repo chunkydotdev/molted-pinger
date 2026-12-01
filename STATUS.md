@@ -74,7 +74,7 @@ Last updated: 2026-12-01
   recovery during the mute sent no email. `unmute` was read after the
   incident had closed. The first `ack` was ignored: Molted flags a reply that
   quotes the alert as low injection risk, and the filter refused any flag.
-  Fixed in c763aba, and the cause is reported to Molted.
+  Fixed, and the cause is reported to Molted.
 - **Not yet verified against production:** the daemon left running for days,
   and the half-finished sign-up recovery (sign-in on re-run), which is tested
   against the fake only. Every other Molted fact in
@@ -136,7 +136,7 @@ These are also in `docs/molted-api-notes.md` under ASSUMPTIONS.
 ## CI
 
 The `ci` workflow (typecheck and tests on ubuntu-latest, Node 24) ran green on
-commit `0c818ee`, 2026-11-27.
+the first build on 2026-11-27 and runs on every push and pull request.
 
 ## Next
 
