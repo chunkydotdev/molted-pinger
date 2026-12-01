@@ -82,7 +82,7 @@ Last updated: 2026-12-01
   or the green, amber or red of the states under 3 to 1 is a config error.
   The page's policy lets nothing in from another host, whatever a
   stylesheet asks for. The markup has documented hooks, listed in the
-  README. 511 tests in all at this slice. Every guard was broken on
+  README. 512 tests in all at this slice. Every guard was broken on
   purpose, 42 changes in all, and each was seen to fail (`docs/design.md`,
   "Theme").
 - **Checked in a real browser for the theme, once, in headless Chrome:**
