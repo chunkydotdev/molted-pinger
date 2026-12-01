@@ -4,7 +4,7 @@ import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { FakeMolted } from './fake-molted.ts';
 import { tmpDir } from './helpers.ts';
-import { runDoctor, runSetup } from '../src/setup.ts';
+import { runDoctor, runSetup } from './setup-run.ts';
 import { MoltedClient } from '../src/molted.ts';
 
 async function world() {

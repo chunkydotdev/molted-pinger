@@ -1,5 +1,6 @@
 // Incidents to emails. Every email goes through the outbox table, so a block,
 // a crash or a Molted outage delays an alert and never loses or doubles it.
+import { CLI_COMMAND } from './commands.ts';
 import type { CheckConfig, Config } from './config.ts';
 import type { CheckResult } from './checker.ts';
 import { limitOf, noteMoltedLimit, noteSpend } from './limits.ts';
@@ -225,7 +226,9 @@ export class Notifier {
    * in the incident's thread, and counts toward the daily cap.
    */
   publishingNotVerified(incident: Incident): boolean {
-    const cli = 'node src/cli.ts incident';
+    // With the env file, as the monitor is started: the command reads the config, and a config
+    // that names a value from .env does not load without it.
+    const cli = `${CLI_COMMAND} incident`;
     const text = [
       'A reply in this thread asked to change the public status page. It could not be verified as coming from you, so nothing was posted and nothing was changed.',
       'Publishing by reply works only when Molted reports that your mail provider passed the DMARC check for the message, and it did not report that for this one. The same can be done from the command line, on the machine the pinger runs on.',

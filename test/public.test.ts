@@ -56,7 +56,7 @@ const DAYS: PublicDay[] = [
 function model(over: Partial<PublicStatus> = {}, page: Partial<PublicStatus['page']> = {}): PublicStatus {
   return {
     generatedAt: '2026-11-27T12:00:00.000Z',
-    page: { title: 'Acme status', description: 'How Acme is doing.', url: 'https://acme.example/', accent: '#7c3aed', attribution: true, ...page },
+    page: { title: 'Acme status', description: 'How Acme is doing.', url: 'https://acme.example/', accent: '#7c3aed', attribution: true, logo: null, ...page },
     overall: { state: 'operational', text: 'All systems operational' },
     groups: [{ name: null, components: [{ name: 'Website', state: 'operational', history: DAYS, uptime: { percent: 97.91, days: 4, daysWithoutData: 1 } }] }],
     incidents: [],
@@ -246,7 +246,8 @@ test('the model has an empty incident list, and exactly the fields on the allowl
     const s = JSON.parse(JSON.stringify(w.build())) as PublicStatus;
     assert.deepEqual(s.incidents, []);
     assert.deepEqual(Object.keys(s).sort(), ['generatedAt', 'groups', 'incidents', 'notices', 'overall', 'page', 'subscribe']);
-    assert.deepEqual(Object.keys(s.page).sort(), ['accent', 'attribution', 'description', 'title', 'url']);
+    assert.deepEqual(Object.keys(s.page).sort(), ['accent', 'attribution', 'description', 'logo', 'title', 'url']);
+    assert.equal(s.page.logo, null, 'no logo unless the config names one');
     assert.deepEqual(Object.keys(s.overall).sort(), ['state', 'text']);
     for (const g of s.groups) {
       assert.deepEqual(Object.keys(g).sort(), ['components', 'name']);

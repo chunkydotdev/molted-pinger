@@ -7,5 +7,6 @@ test
 .env
 .env.*
 pinger.config.json
+branding
 *.md
 *.log

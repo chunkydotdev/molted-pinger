@@ -16,7 +16,7 @@ test('without a public section the config has none, and no check is public', () 
 
 test('a public section gets the documented defaults', () => {
   const c = parseConfig(base({ title: 'Acme status' }), {});
-  assert.deepEqual(c.public, { title: 'Acme status', description: null, url: null, liveStates: true, attribution: true, accent: null, pageUrl: null, subscribers: { enabled: false, listName: 'Acme status updates', holdSeconds: 120, noticesPerHour: 20, noticesPerDay: 50, confirmationsPerHour: 5, confirmationsPerDay: 10, alertReserveHour: 5, alertReserveDay: 10, alertReserveMonth: 20 } });
+  assert.deepEqual(c.public, { title: 'Acme status', description: null, url: null, liveStates: true, attribution: true, accent: null, logo: null, theme: null, customCss: null, pageUrl: null, subscribers: { enabled: false, listName: 'Acme status updates', holdSeconds: 120, noticesPerHour: 20, noticesPerDay: 50, confirmationsPerHour: 5, confirmationsPerDay: 10, alertReserveHour: 5, alertReserveDay: 10, alertReserveMonth: 20 } });
   assert.deepEqual(c.checks[0]!.public, { name: 'API', group: null });
 });
 
@@ -28,7 +28,7 @@ test('every public field is read, and a check without the block stays private', 
     ),
     {},
   );
-  assert.deepEqual(c.public, { title: 'Acme status', description: 'How Acme is doing.', url: 'https://acme.example/', liveStates: false, attribution: false, accent: '#7c3aed', pageUrl: null, subscribers: { enabled: false, listName: 'Acme status updates', holdSeconds: 120, noticesPerHour: 20, noticesPerDay: 50, confirmationsPerHour: 5, confirmationsPerDay: 10, alertReserveHour: 5, alertReserveDay: 10, alertReserveMonth: 20 } });
+  assert.deepEqual(c.public, { title: 'Acme status', description: 'How Acme is doing.', url: 'https://acme.example/', liveStates: false, attribution: false, accent: '#7c3aed', logo: null, theme: null, customCss: null, pageUrl: null, subscribers: { enabled: false, listName: 'Acme status updates', holdSeconds: 120, noticesPerHour: 20, noticesPerDay: 50, confirmationsPerHour: 5, confirmationsPerDay: 10, alertReserveHour: 5, alertReserveDay: 10, alertReserveMonth: 20 } });
   assert.deepEqual(c.checks[0]!.public, { name: 'Payments', group: 'Core' });
   assert.equal(c.checks[1]!.public, null);
 });
@@ -54,7 +54,7 @@ const bad: Array<[string, unknown, RegExp]> = [
   ['description too long', base({ ...ok, description: 'x'.repeat(301) }), /^public\.description.*300/],
   ['liveStates not a boolean', base({ ...ok, liveStates: 'no' }), /^public\.liveStates must be true or false/],
   ['attribution not a boolean', base({ ...ok, attribution: 0 }), /^public\.attribution must be true or false/],
-  ['unknown public field', base({ ...ok, logo: 'x.png' }), /^public\.logo is not a known field/],
+  ['unknown public field', base({ ...ok, skin: 'dark' }), /^public\.skin is not a known field/],
   ['url with a script scheme', base({ ...ok, url: 'javascript:alert(1)' }), /^public\.url/],
   ['url with a data scheme', base({ ...ok, url: 'data:text/html,<script>alert(1)</script>' }), /^public\.url/],
   ['url with another scheme', base({ ...ok, url: 'ftp://acme.example/' }), /^public\.url/],
@@ -107,7 +107,7 @@ test('the example configs load: the plain one publishes nothing, the public one 
   const plain = parseConfig(read('pinger.config.example.json'), env);
   assert.equal(plain.public, null);
   assert.ok(plain.checks.every((c) => c.public === null));
-  const pub = parseConfig(read('pinger.config.public.example.json'), env);
+  const pub = parseConfig(read('pinger.config.public.example.json'), env, { dir: join(import.meta.dirname, '..') });
   assert.equal(pub.public!.title, 'Acme status');
   assert.deepEqual(pub.checks.map((c) => c.public?.name ?? null), ['Website', 'API', null]);
 });
@@ -174,7 +174,7 @@ test('a config with subscribers written before the reserve existed loads unchang
 
 test('the example config with a public page switches subscribers on and stays valid', () => {
   const raw = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'pinger.config.public.example.json'), 'utf8'));
-  const c = parseConfig(raw, { API_HEALTH_TOKEN: 'x' });
+  const c = parseConfig(raw, { API_HEALTH_TOKEN: 'x' }, { dir: join(import.meta.dirname, '..') });
   assert.equal(c.public!.subscribers.enabled, true);
   assert.ok(c.public!.pageUrl);
 });

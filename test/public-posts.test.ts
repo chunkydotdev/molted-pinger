@@ -235,7 +235,7 @@ test('the page escapes a post title, its text and its component names', () => {
   const x = (s: string) => `<script>alert("${s}")</script>`;
   const model: PublicStatus = {
     generatedAt: '2026-11-27T12:00:00.000Z',
-    page: { title: 'Acme status', description: null, url: null, accent: null, attribution: false },
+    page: { title: 'Acme status', description: null, url: null, accent: null, attribution: false, logo: null },
     overall: { state: 'operational', text: 'All systems operational' },
     groups: [],
     incidents: [

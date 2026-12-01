@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Command entry: setup, doctor, run, check, test-alert, incident.
+import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { runCheck } from './checker.ts';
 import { ConfigError, loadConfig, type Config } from './config.ts';
@@ -8,7 +9,7 @@ import { log } from './log.ts';
 import { MoltedClient, MoltedError, VERSION, resolveBaseUrl } from './molted.ts';
 import { Notifier } from './notifier.ts';
 import { describePost, publishPost, undoPost, updatePost, type PostResult } from './posts.ts';
-import { buildPublicStatus, startPublicServer } from './public.ts';
+import { buildPublicStatus, pageStyleOf, startPublicServer } from './public.ts';
 import { ReplyPoller } from './replies.ts';
 import { STARTED_KEY, BindRefusedError, assertBindAllowed, buildStatus, startServer, type RunningServer } from './server.ts';
 import { HEARTBEAT_KEY, resolveApiKey, runDoctor, runSetup } from './setup.ts';
@@ -85,14 +86,6 @@ function option(args: string[], name: string): string | undefined {
   return eq ? eq.slice(name.length + 1) : undefined;
 }
 
-function tryConfig(): Config | null {
-  try {
-    return loadConfig(configPath, env);
-  } catch {
-    return null;
-  }
-}
-
 /** Load the config or print why not. The message names the field, never a resolved value. */
 function requireConfig(json: boolean): Config | null {
   try {
@@ -108,7 +101,7 @@ function requireConfig(json: boolean): Config | null {
 function requireClient(json: boolean): MoltedClient | null {
   const key = resolveApiKey(env, dataDir);
   if (!key) {
-    const message = 'No Molted key. Run `node src/cli.ts setup --email <address>` first, or set MOLTED_API_KEY.';
+    const message = 'No Molted key. Run `node --env-file-if-exists=.env src/cli.ts setup --email <address>` first, or set MOLTED_API_KEY.';
     if (json) out({ error: 'no_credentials', message });
     process.stderr.write(message + '\n');
     return null;
@@ -120,8 +113,19 @@ async function cmdSetup(args: string[]): Promise<number> {
   const email = option(args, '--email');
   const name = option(args, '--name');
   const timeout = Number(option(args, '--wait-timeout'));
+  // No config file yet is fine on a first run. A file that is there and does not load is an
+  // error that setup reports: it never carries on as if the file were not there.
+  let config: Config | null = null;
+  let configError: string | undefined;
+  if (existsSync(configPath)) {
+    try {
+      config = loadConfig(configPath, env);
+    } catch (err) {
+      configError = err instanceof ConfigError ? err.message : 'the config could not be loaded';
+    }
+  }
   const { report, exitCode } = await runSetup({
-    email, name, alertTo: tryConfig()?.alertTo ?? email, config: tryConfig(), env, dataDir,
+    email, name, alertTo: config?.alertTo ?? email, config, ...(configError ? { configError } : {}), env, dataDir,
     wait: flag(args, '--wait') || Number.isFinite(timeout) && timeout > 0,
     ...(Number.isFinite(timeout) && timeout > 0 ? { waitTimeoutMs: timeout * 1000 } : {}),
   });
@@ -312,6 +316,8 @@ async function cmdRun(): Promise<number> {
     try {
       publicServer = await startPublicServer({
         host: publicHost, port: publicPort, status: () => buildPublicStatus({ config, store, now: Date.now() }),
+        ...(config.public.logo ? { logo: config.public.logo } : {}),
+        style: pageStyleOf(config.public),
         ...(subscribers ? { subscribe: { open: () => subscribers.open(), handle: (r) => subscribers.subscribe(r), trustProxy: env.PINGER_TRUST_PROXY === '1' } } : {}),
       });
     } catch {
@@ -320,7 +326,7 @@ async function cmdRun(): Promise<number> {
       process.stderr.write('The public status page could not listen on PINGER_PUBLIC_HOST and PINGER_PUBLIC_PORT. Is the port in use?\n');
       return 1;
     }
-    log('public_started', { url: publicServer.url, components: config.checks.filter((c) => c.public).length, subscribers: subscribers ? (noticesLive(config, store) ? 'on' : 'on, waiting for setup') : 'off' });
+    log('public_started', { url: publicServer.url, components: config.checks.filter((c) => c.public).length, logo: config.public.logo ? 'yes' : 'no', theme: pageStyleOf(config.public) ? 'yes' : 'no', subscribers: subscribers ? (noticesLive(config, store) ? 'on' : 'on, waiting for setup') : 'off' });
   }
 
   const refreshMolted = async () => {

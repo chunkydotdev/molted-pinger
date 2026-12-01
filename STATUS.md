@@ -9,7 +9,7 @@ Last updated: 2026-12-01
   SQLite store, Molted client, outbox notifier, reply commands, `setup`,
   `doctor`, `run`, `check`, `test-alert`, status page, Dockerfile, compose
   file with an optional Cloudflare Tunnel profile, CI workflow.
-- **Tested:** 99 tests with `node:test`, all against the in-repo fake Molted
+- **Tested:** 562 tests with `node:test` (99 when v1 was built), all against the in-repo fake Molted
   server and local HTTP servers. No test touches the network. The Docker
   image was built once locally and its `--help`, `check`, bind refusal and
   SQLite access as the `node` user were run by hand.
@@ -31,7 +31,7 @@ Last updated: 2026-12-01
   anything, and whether a real mail provider's reply arrives with a DMARC
   `pass` for a publishing command is an assumption
   (`docs/molted-api-notes.md`, 10 and 11). The `incident` commands were not
-  run in Docker. A logo (#18) is NOT built. The stricter sender
+  run in Docker. The stricter sender
   check and the leak guard were each broken on purpose and seen to fail
   (`docs/design.md`, "Publishing incidents" and "The leak guard").
 - **Daily rollups and 90 days of history (2026-12-01, #17):** built. One row
@@ -57,6 +57,75 @@ Last updated: 2026-12-01
   new with this slice. Both load-bearing rules and the address leak guard were
   broken on purpose, 18 mutations in all, and each was seen to fail
   (`docs/design.md`, "Subscribers").
+- **Logo, docs and the agent path for the public page (2026-12-01, #18,
+  the build part):** built. `public.logo` names a local image file (PNG,
+  SVG, WebP or JPEG, at most 200 KB, inside the config's directory, never a
+  URL). It is checked when the config is loaded, held in memory and served
+  by the public listener at one path made from a hash of its bytes. A PNG
+  or SVG is also the favicon. Without a logo the page and its headers are
+  byte for byte what they were. The compose file mounts `./branding` beside
+  the config. `AGENTS.md` has a full path "Set up a public status page"
+  (P1 to P9), and `README.md` presents the page as a feature, with a
+  screenshot, a config reference for everything under `public` and a
+  "Limits" section. A new test loads every example config, and every whole
+  config shown in `README.md` and `AGENTS.md`, through the real loader, and
+  checks `.env.example` against the variables the commands and the compose
+  file read. Every logo guard and the three new leak guard plants were
+  broken on purpose, 22 changes in all, and each was seen to fail
+  (`docs/design.md`, "Logo").
+- **A theme for the public page (2026-12-01, #18):** built. `public.theme`
+  takes hex colours for the background, text, secondary text, cards and
+  borders, a colour or `false` for the glow, one of four named font stacks
+  and WOFF2 font files of at most 300 KB. `public.customCss` names a local
+  stylesheet of at most 100 KB that is appended to the page's own styles.
+  The state colours are fixed, and a theme that puts text under 4.5 to 1
+  or the green, amber or red of the states under 3 to 1 is a config error.
+  The page's policy lets nothing in from another host, whatever a
+  stylesheet asks for. The markup has documented hooks, listed in the
+  README. 512 tests in all at this slice. Every guard was broken on
+  purpose, 42 changes in all, and each was seen to fail (`docs/design.md`,
+  "Theme").
+- **Checked in a real browser for the theme, once, in headless Chrome:**
+  a page whose stylesheet names an `@import`, an image and a font on
+  another origin sent no request there, and a copy of the page without the
+  policy did ask for the image and the font. The other origin was a second
+  listener on the same machine. The example stylesheet with its gradient,
+  a lightly themed page and a dark theme were each rendered and looked at.
+- **Not verified for the theme:** no real font file was ever loaded. The
+  fonts in the tests have a valid header and no glyphs. No themed page was
+  looked at in another browser or on a phone. "No data" and the light red
+  of a day with a few failures are not part of the contrast rule
+  (`docs/design.md` says why). Nothing a stylesheet does is checked for
+  contrast.
+- **How the docs of #18 were checked:** every command and JSON shape in the
+  public path of `AGENTS.md` was produced by the real commands against the
+  in-repo fake Molted and a local target (`setup` in its three outcomes,
+  `doctor` before and after a start, `check`, `run`, `incident` in every
+  form and its refusals, the public JSON, the subscribe form). The Docker
+  commands in that path were not run. `docker compose config` validates
+  with dummy values, with and without the tunnel profile. The Cloudflare
+  steps were not run by anyone.
+- **Not verified for the logo:** it was never served from a container. It
+  was looked at once in headless Chrome at 1100 pixels with the sample
+  page, as an SVG. No PNG, WebP or JPEG logo was looked at in a browser,
+  and no favicon in a browser tab.
+- **NOT DONE of #18: the fresh-agent run and the live run.** No agent that
+  has only `README.md` and `AGENTS.md` has yet set up a public page, and
+  nothing of the public page has run against production Molted. No
+  subscription, no confirmation, no publish by reply, no notice and no
+  resolve. That run needs a person and is the next step.
+- **Three faults found while checking the docs against the tool, fixed
+  (2026-12-01, #18):** `setup` used to treat a config that did not load as
+  a config that was not there, skipped the subscriber step and exited 0. It
+  now reports a `config` step with the error and exits 1, and a missing
+  file is still fine on a first run. `setup` and `doctor` used to print
+  `"ready": true` with exit code 1. `ready` is now true exactly when the
+  exit code is 0, and a wrapper checks that on every `setup` and `doctor`
+  call of the suite. The `do` texts named `node src/cli.ts setup`, which
+  fails on a config with an env value. They now name the command with
+  `--env-file-if-exists=.env` and `--email`, and so does the email that
+  answers a refused publishing reply. Each had a test that was seen to fail
+  first. 562 tests in all after the merge of the alert reserve.
 - **Alert reserve from Molted's budget read (2026-12-01, #25):** built.
   Before a batch of notices and before a confirmation the subscribe box
   would cause, the pinger reads `GET /v1/agent/budget` (at most once a
@@ -196,6 +265,9 @@ the first build on 2026-11-27 and runs on every push and pull request.
 
 ## Next
 
-1. Live end-to-end run with a real account (#2, needs one click from Magnus).
-2. Look at the alert thread in a real inbox, and reply `ack` to it.
-3. Go-public checklist (#3). Deferred scope is filed as #4 to #11.
+1. The rest of #18: a fresh agent that has only `README.md` and `AGENTS.md`
+   sets up a public page with subscribers, then a live run against
+   production Molted (subscribe, confirm, a forced outage, publish by
+   reply, the notice received, resolve). Both are recorded here when done.
+   The live run needs a person.
+2. Deferred scope is filed as #4 to #11.

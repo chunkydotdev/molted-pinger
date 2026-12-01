@@ -59,7 +59,10 @@ imports carry the `.ts` extension.
   pinger stores or reads gets a marked plant in `test/public-leak.test.ts`
   in the same commit, and a new public field is added to the key list in
   `test/public.test.ts` on purpose. The two listeners never share a route
-  table.
+  table. The page loads nothing from another host. The logo, the fonts and
+  the stylesheet are local files, never URLs, and the page's policy keeps
+  `default-src 'none'`. The state colours are not themeable. The selectors
+  in the README's "Hooks for your stylesheet" are a documented surface.
 - **Secrets stay out of git and out of logs.** `data/signup-pending.json`
   holds a one-time sign-up password only while a sign-up is unfinished; treat
   it like the key. The Molted API key lives in
@@ -124,9 +127,13 @@ src/limits.ts     send windows, the note that Molted said a limit is used up, an
 src/daemon.ts     scheduler: due checks, transitions, incidents, reminders
 src/server.ts     the private status page and JSON API
 src/public.ts     the public status page: its model, HTML and listener
+src/logo.ts       the logo of the public page: read and check one local image file
+src/theme.ts      the theme of the public page: colours, the contrast rule, fonts, the owner's stylesheet
+src/assets.ts     the rules for every local file the config names: inside the config directory, never a URL
 src/history.ts    90 days of daily history per check, from the rollups and today's results
 src/log.ts        one JSON line per event on stderr
 test/             node:test suites and the fake Molted server
+branding/         the example logo and stylesheet. An owner's own files go here and are gitignored
 docs/             design, Molted API notes, Molted lists notes
 ```
 

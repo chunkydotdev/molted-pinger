@@ -212,7 +212,31 @@ ends, an incident that is still open gets its next reminder.
 
 ## Setup and doctor
 
-`node src/cli.ts setup --email <address>` is idempotent and safe to re-run:
+`node src/cli.ts setup --email <address>` is idempotent and safe to re-run.
+
+Three rules hold for `setup` and `doctor` alike.
+
+- **`ready` is true exactly when the exit code is 0.** It is about the
+  whole install, not about Molted alone. A subscriber step that failed, a
+  test alert that Molted blocked or a monitor that is not running all mean
+  `ready: false`. What Molted says about the workspace alone is in the
+  doctor report under `molted.readyToSend`. A wrapper in
+  `test/setup-run.ts` checks the rule on every `setup` and `doctor` call
+  the suite makes, and a test fails if a test file goes around it.
+- **`setup` never treats a config that does not load as a config that is
+  not there.** When the file exists and is not valid, the report has a
+  `config` step with the status `error` and the config error's own text,
+  the exit code is 1, and nothing that needs the config is done: no
+  subscriber list, and no test alert to an address that would be a guess.
+  A step that waits on the person stays ahead of it, so `next` still sends
+  the agent to them first. A file that does not exist is not an error,
+  because on a first run the Molted account comes before the config.
+- **A `do` names a command that works as written**, with
+  `--env-file-if-exists=.env` and, for `setup`, `--email <address>`
+  (`src/commands.ts`). The same form is in the email that answers a
+  refused publishing reply.
+
+The steps of `setup`:
 
 1. Credentials. `MOLTED_API_KEY` in the environment means an existing
    workspace: store nothing. Otherwise the key in `data/credentials.json` is
@@ -350,7 +374,8 @@ variables below are not read.
     "url": "https://acme.example/",
     "liveStates": true,
     "attribution": true,
-    "accent": "#7c3aed"
+    "accent": "#7c3aed",
+    "logo": "branding/logo.svg"
   },
   "checks": [
     { "id": "api-health", "name": "API health", "url": "https://api.example.com/health",
@@ -367,6 +392,7 @@ variables below are not read.
   `http` or `https`, with no username or password. `accent` is a hex colour,
   `#rgb` or `#rrggbb`, and nothing else: it is written into a style sheet.
   `liveStates` and `attribution` are `true` or `false`, both default `true`.
+  `logo` is the path of a local image file (see "Logo").
 - A check's `public.name` is required in the block (one line, at most 100
   characters). `public.group` is optional (at most 60).
 - Unknown fields are errors here too.
@@ -397,7 +423,7 @@ further. The whole shape:
 ```json
 {
   "generatedAt": "2026-12-01T12:00:00.000Z",
-  "page": { "title": "Acme status", "description": null, "url": null, "accent": null, "attribution": true },
+  "page": { "title": "Acme status", "description": null, "url": null, "accent": null, "attribution": true, "logo": null },
   "overall": { "state": "partial_outage", "text": "Partial outage" },
   "groups": [
     { "name": "Platform", "components": [ {
@@ -458,10 +484,12 @@ Server-rendered HTML with no script, the same look as the private page (black
 on white, hairline cards, the serif headline with the lilac light behind it).
 The owner's `title` is the page's name and the overall line is the headline.
 The accent colour is used in two places only: a dot beside the title and a
-thin rule along the top. The page may be indexed (`robots` is `index,
+thin rule along the top. With a logo, the logo takes the place of the dot.
+The page may be indexed (`robots` is `index,
 follow`; the private page stays `noindex`), refreshes itself every 60
 seconds, loads nothing from another host, and its outbound links carry
-`rel="noreferrer noopener"`.
+`rel="noreferrer noopener"`. The one image it can show is the owner's logo,
+from its own listener.
 
 With `attribution` on, the footer reads "Open source status page by
 molted.email" with links to molted.email and the repository. With it off the
@@ -470,6 +498,255 @@ page does not mention Molted at all.
 The renderer checks the accent and the product link again before it writes
 them, although the config already did. It is exported and takes a model, so
 it does not trust where the model came from.
+
+### Logo
+
+`public.logo` names one image file on disk. `src/logo.ts` reads and checks
+it when the config is loaded (the path rules are in `src/assets.ts`, shared
+with the fonts and the stylesheet of the theme), and from then on the pinger holds its bytes in
+memory. No request ever reaches the file system.
+
+```json
+"public": { "title": "Acme status", "logo": "branding/logo.svg" }
+```
+
+**It is a file, never a URL.** The page loads nothing from another host, and
+a logo is no exception. A value with a scheme, or one that starts with `//`,
+is refused.
+
+**What is checked, in this order.** Each refusal is a config error that
+starts with `public.logo`, so a bad logo stops `check`, `doctor` and `run`
+instead of showing a broken image on a live page.
+
+1. The value is one line of text, not a URL and not an absolute path, and
+   its name ends in `.png`, `.svg`, `.webp`, `.jpg` or `.jpeg`.
+2. The path as written stays inside the directory of the config file. This
+   is decided before the file system is asked anything, so the error for
+   `../x.png` is the same whether or not that file exists.
+3. The path as the file system resolves it stays inside that directory too,
+   so a symlink cannot lead out. A symlink that stays inside is followed.
+4. It exists, is a regular file, and is at most 200 KB (204,800 bytes).
+5. Its content is what its name says. PNG, JPEG and WebP are recognised by
+   their first bytes. An SVG has to be valid UTF-8 whose root element is
+   `svg` and is closed, after an optional XML declaration, comments and a
+   document type without an internal subset. That is a check of the shape.
+   It is not an XML parser, and it does not look inside the drawing.
+
+No error names a directory. The message says what is wrong with the field.
+
+**What is kept.** The bytes, the content type, whether it may be the
+favicon, and a path of the form `/logo-<16 hex>.<ext>`, where the hex is
+the start of the SHA-256 of the bytes. Where the file lives is not kept
+anywhere in the loaded config, so nothing served later can say it.
+
+**How it is served.** The public listener answers `GET` and `HEAD` on that
+exact path with the bytes, the content type, `x-content-type-options:
+nosniff`, `cache-control: public, max-age=31536000, immutable` (the hash is
+in the path, so a new logo has a new address) and a
+`content-security-policy` of `default-src 'none'` with `sandbox`. An SVG
+that someone opens directly can therefore run no script and load nothing.
+The policy still allows inline styles, as the page's own does, because an
+SVG may carry a `style` element and nothing can be fetched through one.
+Every other path that starts with `/logo` is a 404 like any unknown path.
+The private listener has no such route.
+
+**On the page.** `<img class="logo" src="/logo-….svg" alt="the title"
+height="28">` beside the title, in place of the accent dot, 28 pixels high
+and at most 180 wide. A PNG or SVG is also the favicon (`<link
+rel="icon">`). WebP and JPEG are not, because not every browser takes them
+as one. With a logo the page's own policy gains `img-src 'self'`, and only
+then. The renderer checks the path against the same pattern again and
+falls back to the dot for anything else.
+
+**Without a logo nothing changes.** The page and its headers are byte for
+byte what they were before logos existed. A test pins that, and it was
+compared once against the commit before this slice with a hash of the page
+in three shapes.
+
+**In the public model** `page.logo` is that path or `null`.
+
+**Docker.** The compose file mounts `./branding` read-only at
+`/config/branding`, beside the config at `/config/pinger.config.json`. So
+`"logo": "branding/logo.svg"` is the same line with plain Node and in the
+container. `branding/` is gitignored apart from `example-logo.svg`, which
+`pinger.config.public.example.json` names so that the example loads.
+
+**Tests** (`test/logo.test.ts`). Every refusal above, the headers, the 404s
+around the path, the private listener, the page with and without a logo,
+and `check` and `run` as child processes. Each guard was broken on purpose
+and seen to fail: 22 changes to `src/logo.ts` and `src/public.ts`, one at a
+time, among them each containment check alone, the size limit, the content
+check, the URL refusal, the exact path match, `sandbox`, `nosniff`, and
+three ways of letting the file's location out, which the leak guard caught.
+
+What this does not cover. The file is checked once at start, so a file
+swapped on disk later is not noticed until a restart (the old bytes keep
+being served). No
+image is decoded, so a file with the right first bytes and a broken rest is
+accepted and shows as a broken image. Nobody has looked at a logo in a
+browser other than headless Chrome, and the logo was never served from a
+container.
+
+### Theme
+
+`public.theme` holds named settings for colours and fonts, and
+`public.customCss` names a stylesheet of the owner's own. Both are read and
+checked when the config is loaded (`src/theme.ts`). What comes out is one
+string of CSS and the bytes of the font files. The renderer appends the
+string to the page's one `style` element, after everything built in, and
+the listener serves the fonts. Neither is part of the public model, so
+`/api/status` is the same with and without a theme.
+
+**Why the config file and not environment variables.** The public settings
+already live in the config. Values there are validated with an error that
+names the field. A CSS value is awkward to quote in an env file. And the
+`${env:NAME}` rule stays simple, because nothing under `public` is ever
+filled from the environment.
+
+**Colours.** `background`, `text`, `muted`, `card` and `border` take a hex
+colour in the forms `#rgb`, `#rrggbb` and `#rrggbbaa`, and nothing else. No
+names, no functions, no `var()`. The value is written into a style sheet,
+and a pattern that admits only hex digits is the whole defence against a
+value that carries other CSS. `accent` keeps its place directly under
+`public` and its own, older rule (`#rgb` or `#rrggbb`), so a config from
+before the theme still loads. `background` has to be opaque, because
+everything else is drawn on it. `glow` is a hex colour or `false`.
+
+They become the custom properties the built-in styles already use (`--bg`,
+`--fg`, `--dim`, `--line`), a `.card` background and a `.hero::before`
+rule. A dark background also sets `color-scheme: dark`, so the form
+controls of the subscribe box follow.
+
+**The state colours are not themeable.** Operational, degraded, outage and
+no data mean the same on every page that runs this tool. The theme has no
+field for them.
+
+**Contrast.** An owner must not be able to ship a page on which "outage"
+cannot be seen. When the theme sets any of `background`, `card`, `text` or
+`muted`, these are checked, with the WCAG formula, and a failure is a
+config error under `public.theme` that names the two colours and the ratio.
+
+- Text and secondary text need 4.5 to 1 against the background and against
+  the cards. Where the theme sets none, the built-in colour is the one
+  judged, so a dark background without `text` is refused with a sentence
+  that says which field to set.
+- The colours of operational (`#1f8a4c`), degraded (`#b7791f`) and outage
+  (`#c8321f`) need 3 to 1 against the background and the cards.
+- A see-through card or text colour is judged as it looks on what is
+  behind it.
+
+On greys the line falls between `#eaeaea` (passes) and `#e9e9e9` (amber at
+2.999), and between `#212121` (passes) and `#222222` (red at 2.98). Tests
+pin both sides of each, and of the text line at `#767676` and `#777777` on
+white.
+
+Decisions and limits of the check, said plainly.
+
+- **"No data" and the light red of a day with a few failures are not held
+  to 3 to 1.** On the built-in white page they are at 1.56 and 2.24, so
+  the rule would refuse the default. A day without data is told apart by
+  its height, a stub of 4 pixels, and every bar carries its state in words.
+  On a dark background both are well above 3.
+- The secondary text is checked as text, which the issue did not ask for.
+  It is text.
+- The built-in page is never judged. With no contrast-bearing field set,
+  nothing is checked.
+- The glow is not part of the check, and neither is anything the owner's
+  stylesheet does. A stylesheet can paint a background on which nothing
+  can be read. That is the owner's to look at.
+
+**Fonts.** `font` is one of `default`, `system`, `serif` and `mono`, fixed
+stacks of fonts a visitor's system has. Free text is not taken, because a
+font family name is a CSS value like any other. `fontFile` and
+`headingFontFile` name WOFF2 files, read by the rules every file shares
+(below), at most 300 KB each. A static weight of a text face is 20 to
+150 KB as WOFF2, and the file is held in memory and sent to every first
+visitor. A file is recognised by its signature `wOF2` and by the length its
+own header gives, which has to be the length of the file. Nothing more of
+the font is parsed. Each is wired in with `@font-face`, under the family
+names `pinger-text` and `pinger-heading`, with `font-display: swap`, and
+the named stack stays behind it as the fallback. They are served at
+`/font-<16 hex>.woff2` with `font/woff2`, `nosniff` and the same year-long
+immutable cache life as the logo. With a font file the page's policy gains
+`font-src 'self'`, and only then.
+
+**Files.** The logo, the fonts and the stylesheet share one reader,
+`src/assets.ts`, and so one set of rules. The value is a path relative to
+the config file, never a URL, inside the config's directory as written and as the
+file system resolves it, a regular file, under its size limit, read once.
+No error names a directory and no path is kept after loading.
+
+**The stylesheet.** `public.customCss` is a `.css` file of at most 100 KB
+(the built-in styles are about 6 KB, and the file travels inside every copy
+of the page). It has to be UTF-8 without control characters. It is appended
+last, so its rules win over the theme's and the built-in ones.
+
+It must not be able to leave the `style` element. Inside that element an
+HTML parser looks for exactly one thing, the closing tag, so `</style` is
+refused in every spelling, with any capitals and with white space after
+`<` or after `/`, and also inside a CSS comment or string, where a CSS
+parser would not see it and an HTML parser would. Anything else shaped like
+a tag or an HTML comment (`<` followed by a letter, `!`, `/` or `?`) is
+refused too. No stylesheet needs one, and `<` followed by a space, as in a
+range media query, is left alone. The renderer checks once more and drops
+a style that could end the element. The page declares UTF-8 in a header and
+in a `meta` element, so there is no other encoding to hide in.
+
+**Nothing from another host, whatever the file says.** That is the job of
+the page's `content-security-policy`, not of reading the CSS.
+`default-src 'none'` stays. `style-src` is `'unsafe-inline'` with no host,
+which stops `@import`. Images may come from the page's own address when
+there is a logo, fonts when there is a font file, and otherwise from
+nowhere. A test serves a stylesheet with a remote `@import`, a remote
+background image and a remote `@font-face` and reads the policy it gets.
+The same was looked at once in headless Chrome. A second listener on
+another port stood in for the other host and saw no request from the page,
+and it did see requests for the image and the font from a copy of the page
+served without the policy. An `@import` in the file is dead twice over,
+because it comes after other rules.
+
+A stylesheet cannot be stopped from hiding the attribution line, and
+nothing tries. `public.attribution: false` is the way to remove it.
+
+**Hooks.** Because owners now write selectors against the page, part of its
+markup is a documented surface, listed in the README under "Hooks for your
+stylesheet": the elements and class names of each part, and a state as an
+attribute where one matters. `body[data-state]` is the overall state,
+`.card.component[data-state]` a component's, `.card.post[data-state]` and
+`[data-impact]` an incident's, and `.update[data-status]` an update's.
+Each attribute takes its value from a fixed vocabulary and never from the
+model as handed in. A test pins them. What is not in that table can change.
+
+**The hooks are on every page**, themed or not. A documented surface must
+not depend on the config, or a stylesheet written against one install would
+not fit another.
+
+**Without a theme** the page is the built-in one. It differs from the page
+before this slice in one way only, on purpose. It has the hook attributes
+above and the class `component`. The test named "without a theme and a
+stylesheet the page is the same bytes" compares the renderer with no style,
+with `null` and with the style of an empty theme, all on the current
+markup. It does not compare against the page from before the hooks. With those removed it has the same hash as
+before, compared once in three shapes. The private page is never touched. A test
+renders it with and without a theme and compares.
+
+**Tests** (`test/theme.test.ts`, and the leak guard). Every refusal for a
+colour, a font and the stylesheet, the contrast lines from both sides, the
+font route and its headers, the policy, the hooks, the private page, and
+the example config with a whole theme through the real loader. Each guard
+was broken on purpose and seen to fail, 42 changes one at a time, among
+them each line of the contrast rule, each part of the closing-tag pattern,
+the UTF-8 check, both containment checks, the exact font path, and each
+directive of the policy opened to another host. The leak guard plants the
+stylesheet and both fonts in a marked directory under marked names and was
+seen to catch a file name on the page and a file name inside a served font.
+
+What this does not cover. Nobody has looked at a themed page in a browser
+other than headless Chrome, or with a real font file. The fonts in the
+tests are 64 bytes with a valid header and no glyphs. The contrast check
+knows nothing of the glow or of a stylesheet. The leak guard looks for the
+planted names and the planted directory, so it would not notice some other
+path of the machine in a response.
 
 ### The public listener
 
@@ -480,6 +757,8 @@ Its own listener with its own route table, in `src/public.ts`.
 - `GET /` is the page, `GET /api/status` is the model above as JSON, and
   `GET /healthz` answers `{"ok":true}`. `HEAD` works on all three. Any other
   path is 404 and any other method is 405. Paths are matched exactly.
+- With a logo there is one more path, the logo's own (see "Logo"), and
+  with font files one for each (see "Theme").
 - One route takes input, `POST /subscribe`, and only while the subscribe box
   is shown (see "Subscribers"). With subscribers off it does not exist and a
   POST gets the same 405 as before.
@@ -830,6 +1109,14 @@ hidden check has (6143752). It
 then asserts that neither a named needle nor the marker itself appears in the
 public model, the page, the JSON, a 404, a 405, a 500, `/healthz`, or any
 response header.
+
+For the logo it plants a file in a marked directory under a marked name,
+inside a temporary directory that stands in for the install, and runs every
+scenario once more with that logo. Neither marker and no part of that
+directory's path may appear in the model or in any response, the logo's own
+included. The loaded config keeps no path at all, so the plant is the config
+as written and the file on disk. The stylesheet and the two font files of a
+theme are planted the same way, in one more scenario.
 
 Since publishing exists it also plants posts. In every state there is an open
 post behind the open incident (whose ref, thread id, root message id and
@@ -1718,7 +2005,8 @@ that gets the order wrong keeps the results instead of losing the day.
 
 - `Dockerfile`: `node:24.22.1-alpine`, no install step, user `node`, `/data`
   is a volume, the config is mounted read-only at
-  `/config/pinger.config.json`. The container listens on `0.0.0.0`, so it
+  `/config/pinger.config.json` and `./branding` (the logo) at
+  `/config/branding`. The container listens on `0.0.0.0`, so it
   does not start without `PINGER_PASSWORD`.
 - `docker-compose.yml` publishes the port on `127.0.0.1` only and refuses to
   start without `PINGER_PASSWORD`. It publishes the public page's port 8378
@@ -1748,8 +2036,6 @@ that gets the order wrong keeps the results instead of losing the day.
 
 Tracked as issues: UI config editor, npm package, published Docker image, more
 check types (TCP, DNS, TLS expiry, JSON assertions), several recipients, SSE
-instead of polling for replies. Of the public status page, a logo is a
-later slice, and so is a private answer to a publishing reply that was
-refused. Not part of subscribers: per-component subscriptions, digest
+instead of polling for replies. Not part of subscribers: per-component subscriptions, digest
 emails, RSS or webhooks, a confirm page of the pinger's own. Charts of response time and scheduled
 maintenance are not part of it.

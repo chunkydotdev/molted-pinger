@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { createHash, randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { runCheck } from './checker.ts';
+import { CLI_COMMAND, SETUP_COMMAND } from './commands.ts';
 import { ConfigError, loadConfig, type Config } from './config.ts';
 import { MoltedClient, MoltedError, mailboxFromSetup, resolveBaseUrl, type SetupAnswer } from './molted.ts';
 import { alertingHealth, sendTestAlert } from './notifier.ts';
@@ -22,12 +23,14 @@ export interface Step {
 }
 
 export interface SetupReport {
+  /** True exactly when the command exits 0: nothing is left to do, for anyone. */
   ready: boolean;
   steps: Step[];
   next: { step: string; owner: string; do: string | undefined } | null;
 }
 
 export interface DoctorReport extends SetupReport {
+  /** What Molted says about the workspace alone. `ready` above is about the whole install. */
   molted: { readyToSend: boolean | null };
   alerting: ReturnType<typeof alertingHealth> | null;
   /** Present only when subscribers are switched on. Counts, never an address. */
@@ -153,6 +156,12 @@ export interface SetupOptions {
   alertTo?: string;
   /** The config, when there is a valid one. With subscribers switched on, setup also creates what double opt-in needs. */
   config?: Config | null;
+  /**
+   * Why the config file did not load, when there is a file and it is not valid. Setup reports
+   * it and does nothing that needs the config. No file at all is not an error: on a first run
+   * the Molted account comes before the config.
+   */
+  configError?: string;
   env: Env;
   dataDir: string;
   wait?: boolean;
@@ -163,7 +172,16 @@ export interface SetupOptions {
 
 async function setupPass(opts: SetupOptions): Promise<{ report: SetupReport; exitCode: 0 | 1 | 2; client: MoltedClient | null }> {
   const steps: Step[] = [];
-  const finish = (client: MoltedClient | null, ready = false) => ({ report: { ready, steps, next: nextOf(steps) }, exitCode: ready && exitCodeOf(steps) !== 1 ? 0 as const : exitCodeOf(steps) || 1, client });
+  const finish = (client: MoltedClient | null, done = false) => {
+    // A config that does not load is always in the report, after whatever came before it. A
+    // step that waits on the person stays first, so `next` still sends the agent to them.
+    if (opts.configError && !steps.some((s) => s.id === 'config')) {
+      steps.push({ id: 'config', status: 'error', owner: 'agent', why: `The config is not valid. ${opts.configError}.`, do: `Fix pinger.config.json and run setup again. \`${CLI_COMMAND} check --json\` shows the same error without asking Molted anything. A missing \${env:NAME} value belongs in .env.` });
+    }
+    const exitCode = done ? exitCodeOf(steps) : exitCodeOf(steps) || 1;
+    // `ready` and the exit code say the same thing, always.
+    return { report: { ready: exitCode === 0, steps, next: nextOf(steps) }, exitCode, client };
+  };
   const baseUrl = resolveBaseUrl(opts.env);
 
   // 1. Credentials.
@@ -325,6 +343,10 @@ async function setupPass(opts: SetupOptions): Promise<{ report: SetupReport; exi
   }
   steps.push({ id: 'plan', status: 'done', owner: 'agent', why: 'Molted says this workspace is ready to send.' });
 
+  // The config file is there and does not load. Everything below needs it: which address the
+  // test alert goes to, and whether subscribers are on. Nothing is done on a guess.
+  if (opts.configError) return finish(client);
+
   // 2b. Subscribers of the public page, only when the owner switched them on.
   if (opts.config && subscribersEnabled(opts.config)) {
     const store = new Store(join(opts.dataDir, 'pinger.db'));
@@ -349,7 +371,7 @@ async function setupPass(opts: SetupOptions): Promise<{ report: SetupReport; exi
       if (answer.status === 'blocked' && answer.reason === 'duplicate') {
         steps.push({ id: 'test_alert', status: 'done', owner: 'agent', why: `The test alert to ${to} was already sent by an earlier run.` });
       } else if (answer.status === 'blocked') {
-        steps.push({ id: 'test_alert', status: 'todo', owner: 'agent', why: `Molted blocked the test alert (${answer.reason ?? 'no reason given'}).`, do: 'Run `node src/cli.ts test-alert` in ten minutes.' });
+        steps.push({ id: 'test_alert', status: 'todo', owner: 'agent', why: `Molted blocked the test alert (${answer.reason ?? 'no reason given'}).`, do: `Run \`${CLI_COMMAND} test-alert\` in ten minutes.` });
       } else {
         steps.push({ id: 'test_alert', status: 'done', owner: 'agent', why: `Sent a test alert to ${to}${answer.status === 'pending_approval' ? ', and Molted holds it for approval in the app' : ''}.` });
       }
@@ -397,7 +419,7 @@ export async function runDoctor(opts: DoctorOptions): Promise<{ report: DoctorRe
 
   const resolved = resolveApiKey(opts.env, opts.dataDir);
   if (!resolved) {
-    steps.push({ id: 'credentials', status: 'error', owner: 'agent', why: 'No Molted key. MOLTED_API_KEY is not set and the data directory has no credentials.json.', do: "Run `node src/cli.ts setup --email <the developer's own address>`." });
+    steps.push({ id: 'credentials', status: 'error', owner: 'agent', why: 'No Molted key. MOLTED_API_KEY is not set and the data directory has no credentials.json.', do: `Run \`${SETUP_COMMAND}\`.` });
   } else {
     try {
       const setup = await new MoltedClient({ baseUrl: resolveBaseUrl(opts.env), apiKey: resolved.apiKey }).getSetup();
@@ -407,7 +429,7 @@ export async function runDoctor(opts: DoctorOptions): Promise<{ report: DoctorRe
         const ok = s.status === 'done' || s.status === 'optional';
         steps.push({
           id: s.id, status: ok ? 'done' : 'blocked', owner: s.owner === 'human' ? 'human' : 'agent', why: s.why ?? '',
-          ...(ok ? {} : { do: s.id === 'plan' ? 'Run `node src/cli.ts setup` and follow what it says.' : s.fix ?? (setup.next?.step === s.id ? setup.next.do : 'See the Molted reference at https://molted.email/skill.md.') }),
+          ...(ok ? {} : { do: s.id === 'plan' ? `Run \`${SETUP_COMMAND}\` and follow what it says.` : s.fix ?? (setup.next?.step === s.id ? setup.next.do : 'See the Molted reference at https://molted.email/skill.md.') }),
         });
       }
       if (!steps.some((s) => s.id === 'credentials')) steps.unshift({ id: 'credentials', status: 'done', owner: 'agent', why: 'The key works.' });
@@ -474,7 +496,8 @@ export async function runDoctor(opts: DoctorOptions): Promise<{ report: DoctorRe
   const exitCode = exitCodeOf(steps);
   return {
     report: {
-      ready: moltedReady === true && config !== null,
+      // The whole install, not Molted alone: true exactly when doctor exits 0.
+      ready: exitCode === 0,
       steps,
       next: nextOf(steps),
       molted: { readyToSend: moltedReady },

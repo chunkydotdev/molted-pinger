@@ -7,7 +7,18 @@
     "pageUrl": "https://status.example.com/",
     "liveStates": true,
     "attribution": true,
-    "accent": "#7c3aed",
+    "accent": "#0d9488",
+    "logo": "branding/example-logo.svg",
+    "theme": {
+      "background": "#ffffff",
+      "text": "#0f172a",
+      "muted": "#475569",
+      "card": "#ffffff",
+      "border": "#e2e8f0",
+      "glow": false,
+      "font": "system"
+    },
+    "customCss": "branding/example.css",
     "subscribers": {
       "enabled": true,
       "listName": "Acme status updates",
