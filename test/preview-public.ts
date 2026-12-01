@@ -1,10 +1,12 @@
-// Prints the public status page with 90 days of mixed sample history, for a look in a browser.
+// Prints the public status page with 90 days of mixed sample history, an open incident post
+// and a resolved one, for a look in a browser.
 // Nothing is read from disk and nothing is sent anywhere: the store lives in memory.
 //
 //   node --disable-warning=ExperimentalWarning test/preview-public.ts > /tmp/pinger-public.html
 //
 // Add `--json` for the public JSON instead of the page.
 import { parseConfig } from '../src/config.ts';
+import { publishPost, updatePost } from '../src/posts.ts';
 import { buildPublicStatus, renderPublicPage } from '../src/public.ts';
 import { DAY_MS, Store, dayStartMs, utcDay } from '../src/store.ts';
 import { fill } from './days.ts';
@@ -46,6 +48,12 @@ for (const id of ['web', 'api', 'new']) {
   store.addResult(id, now - 5_000, { result: 'ok', latencyMs: 40, reason: 'status 200', status: 200 });
   store.saveState(id, { status: 'up', failStreak: 0, slowStreak: 0, okStreak: 3 }, now);
 }
+
+// Posts, in the owner's words. One open on the API with a second update, and one resolved two days ago.
+const open = publishPost(store, config, { checkIds: ['api'], impact: 'degraded', title: 'Slow answers from the API', text: 'Some requests take several seconds. We are looking into it.', now: now - 50 * 60_000, source: 'cli' });
+if (open.ok) updatePost(store, { publicId: open.post.publicId, status: 'identified', text: 'A database index was missing after last night\'s release. The fix is rolling out.', now: now - 20 * 60_000, source: 'cli' });
+const past = publishPost(store, config, { checkIds: ['web', 'api'], impact: 'outage', title: 'Website and API unreachable', text: 'Our provider reported a network fault.', now: now - 2 * DAY_MS, source: 'cli' });
+if (past.ok) updatePost(store, { publicId: past.post.publicId, status: 'resolved', text: 'The network is back and everything answers again.', now: now - 2 * DAY_MS + 40 * 60_000, source: 'cli' });
 
 const status = buildPublicStatus({ config, store, now });
 process.stdout.write(process.argv.includes('--json') ? JSON.stringify(status, null, 2) + '\n' : renderPublicPage(status));

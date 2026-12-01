@@ -9,9 +9,11 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { parseConfig, type Config } from '../src/config.ts';
+import { publishPost, updatePost } from '../src/posts.ts';
 import { buildPublicStatus, startPublicServer, type ComponentState } from '../src/public.ts';
 import { buildStatus } from '../src/server.ts';
 import { DAY_MS, Store, dayStartMs, utcDay } from '../src/store.ts';
+import { harness, FAIL, type Harness } from './harness.ts';
 import { tmpDir } from './helpers.ts';
 
 const T0 = Date.UTC(2026, 10, 27, 12, 0, 0);
@@ -19,8 +21,9 @@ const ENV = { ZQ_PATH: 'zq-sek-path-51d0', ZQ_QUERY: 'zq-sek-query-88e2', ZQ_HEA
 const PRIVATE_LATENCY = 48_211;
 // Daily history. The store keeps a median response time and the first and last result time
 // of every day, for every check. None of it is public, and a hidden check's days least of all.
-const DAY_MEDIAN = 73_519;
-const HIDDEN_DAY_FAILS = 61_437;
+// Seven digits each: a random hex id on the page must not be able to contain one by chance.
+const DAY_MEDIAN = 7_351_946;
+const HIDDEN_DAY_FAILS = 6_143_752;
 const ago = (n: number) => utcDay(T0 - n * DAY_MS);
 const DAY_FIRST_AT = dayStartMs(ago(10)) + 83_519;
 
@@ -48,6 +51,19 @@ const NEEDLES: Record<string, string> = {
   'an incident ref': 'zqr3f1',
   'the ref of a closed incident': 'zqr3f2',
   'the ref of a hidden check incident': 'zqr3f3',
+  'the thread id of an incident that has a post': 'zq-thread-id',
+  'the root message id of an incident that has a post': 'zq-root@example.com',
+  'the id of the reply message a post was made from': 'zq-publish-message-id',
+  'the ref of an incident whose post was made by reply': 'zqr7a1',
+  'the thread id of an incident whose post was made by reply': 'zq-thread-77aa',
+  'a private line under an ack': 'zq-private-note',
+  'a reply that is not a command': 'zq-garbage',
+  'a forged publish with a DMARC fail': 'zq-forged-dmarc-fail',
+  'a forged publish from a stranger': 'zq-forged-stranger',
+  'the address of that stranger': 'zq-mallory@evil.test',
+  'a forged publish with no authentication results': 'zq-forged-noauth',
+  'a forged update': 'zq-forged-update',
+  'the second line of a publish reply': 'zq-second-line',
   'outbox contents': 'ZQ outbox body',
   'an outbox error': 'zq outbox error',
   'the last send error': 'ZQ blocked the send',
@@ -60,7 +76,16 @@ const NEEDLES: Record<string, string> = {
 };
 
 type Scenario = 'up' | 'slow' | 'down' | 'stale' | 'never';
-const EXPECTED: Record<Scenario, ComponentState> = { up: 'operational', slow: 'degraded', down: 'outage', stale: 'unknown', never: 'unknown' };
+// The first public component has an open post that says "degraded" (see `plant`). With live states
+// it shows the worse of that and what the monitor sees. Without, it shows the post.
+const EXPECTED: Record<Scenario, ComponentState> = { up: 'degraded', slow: 'degraded', down: 'outage', stale: 'degraded', never: 'degraded' };
+
+// What the owner published is public by design. These markers must appear, escaped, and only where a post goes.
+const PUBLIC_TITLE = 'PUBTITLE-4410 <Payments> & "cards"';
+const PUBLIC_TEXT = 'PUBMARK-7781 <b>bold</b> & "quoted" https://example.com/?a=1&b=2';
+const PUBLIC_DONE = 'PUBDONE-9902 fixed';
+const escHtml = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+const count = (hay: string, needle: string) => hay.split(needle).length - 1;
 
 function rawConfig(pub: Record<string, unknown>) {
   return {
@@ -139,6 +164,15 @@ function plant(scenario: Scenario, pub: Record<string, unknown>): { config: Conf
   setRef.run('zqr3f3', '[down] ZQ hidden admin panel #zqr3f3', other.id);
   db.close();
 
+  // Posts. An open one behind the open incident (the one with the thread), a resolved one behind the
+  // closed incident, and an attempt to post for the check that is not public, which must be refused.
+  const posted = publishPost(store, config, { checkIds: [ledger], impact: 'degraded', title: PUBLIC_TITLE, text: PUBLIC_TEXT, now: T0 - 50_000, source: 'reply', incident: open, messageId: 'zq-publish-message-id' });
+  assert.ok(posted.ok, 'the open post was stored');
+  const past = publishPost(store, config, { checkIds: [ledger], impact: 'outage', now: T0 - 7_000_000, source: 'cli', incident: closed });
+  assert.ok(past.ok, 'the past post was stored');
+  assert.ok(updatePost(store, { publicId: past.post.publicId, status: 'resolved', text: PUBLIC_DONE, now: T0 - 3_500_000, source: 'cli' }).ok);
+  assert.equal(publishPost(store, config, { checkIds: [hidden], impact: 'outage', text: 'zq hidden post', now: T0, source: 'cli' }).ok, false, 'a check that is not public cannot be posted about');
+
   return { config, store, cleanup: () => { store.close(); tmp.cleanup(); } };
 }
 
@@ -153,6 +187,29 @@ function assertClean(where: string, text: string): void {
 async function everything(res: Response): Promise<string> {
   const headers = [...res.headers.entries()].map(([k, v]) => `${k}: ${v}`).join('\n');
   return `${res.status} ${res.statusText}\n${headers}\n\n${await res.text()}`;
+}
+
+/** The owner's own words are on the page, escaped, exactly where a post goes. This is also what proves the page shows posts at all. */
+function assertPostsShown(model: ReturnType<typeof buildPublicStatus>, html: string, json: string): void {
+  assert.equal(model.incidents.length, 2, 'one open post and one resolved post');
+  const [open, past] = model.incidents;
+  assert.equal(open!.resolvedAt, null);
+  assert.ok(past!.resolvedAt);
+  for (const post of model.incidents) {
+    assert.match(post.id, /^[0-9a-f]{12}$/, 'a public id is random hex and nothing else');
+    for (const u of post.updates) assert.match(u.id, /^[0-9a-f]{16}$/);
+    assert.deepEqual(post.components, ['Payments']);
+  }
+  assert.equal(open!.title, PUBLIC_TITLE);
+  assert.deepEqual(open!.updates.map((u) => u.text), [PUBLIC_TEXT]);
+  assert.equal(past!.updates[0]!.text, PUBLIC_DONE);
+  for (const marker of [PUBLIC_TITLE, PUBLIC_TEXT, PUBLIC_DONE]) {
+    assert.equal(count(html, escHtml(marker)), 1, `the page shows ${marker} once, escaped`);
+    assert.equal(count(json, JSON.stringify(marker)), 1, `the JSON carries ${marker} once`);
+  }
+  assert.equal(count(html, 'PUBMARK-7781'), 1);
+  assert.ok(!html.includes('<b>bold</b>'), 'published markup is never live');
+  assert.doesNotMatch(html, /<a\b[^>]*example\.com\/\?a=1/, 'a published address is never a link');
 }
 
 test('the plants are real: the private report and the config carry every kind of private string', () => {
@@ -177,6 +234,12 @@ test('the plants are real: the private report and the config carry every kind of
     assert.ok(days('zq-int-search').includes(`"day":"${ago(1)}"`) && days('zq-int-search').includes(String(DAY_MEDIAN)), 'the store rolled up yesterday itself, median included');
     assert.ok(days('zq-hidden-admin').includes(NEEDLES['the failure count of a day of a check that is not public']!), 'the hidden check has days too');
     assert.equal(w.store.dailyRollups('zq-hidden-admin', ago(89), ago(0)).length, 22);
+    // The post is really tied to the incident whose ref, thread and reply message the guard looks for.
+    const linked = w.store.openIncidents().find((i) => i.ref === 'zqr3f1')!;
+    assert.equal(linked.threadId, 'zq-thread-id');
+    assert.equal(linked.rootMessageId, `<${NEEDLES['the root message id of an incident that has a post']}>`);
+    assert.ok(w.store.openPostForIncident(linked.id), 'the open incident has an open post');
+    assert.ok(w.store.hasUpdateFromMessage('zq-publish-message-id'));
   } finally { w.cleanup(); }
 });
 
@@ -198,7 +261,8 @@ for (const scenario of ['up', 'slow', 'down', 'stale', 'never'] as Scenario[]) {
         assertClean('the public model', JSON.stringify(model));
         // Not vacuous: the page is really showing the planted checks in the planted state.
         const payments = model.groups.flatMap((g) => g.components).find((c) => c.name === 'Payments');
-        assert.equal(payments?.state, flags.liveStates === false ? 'operational' : EXPECTED[scenario]);
+        assert.equal(payments?.state, flags.liveStates === false ? 'degraded' : EXPECTED[scenario]);
+        assertPostsShown(model, await (await fetch(`${server.url}/`)).text(), await (await fetch(`${server.url}/api/status`)).text());
         // Not vacuous for the daily history either: with live states on, the planted days are on the page.
         const components = model.groups.flatMap((g) => g.components);
         assert.equal(components.length, 2, 'the hidden check has days in the store and is still not a component');
@@ -249,3 +313,122 @@ test('a failure while building the public status says nothing about why', async 
     }
   } finally { await server.close(); }
 });
+
+// ---- posts made by reply ----------------------------------------------------------------
+//
+// The same guard for the reply path: a real incident with a real thread on the fake Molted, the
+// owner's ack and small talk in it, forged publishing commands in it, and real publishing
+// commands in it. Only the first line of a real publishing command may reach the public side.
+
+const REPLY_PUBLISH = 'PUBMARK-REPLY-31 <i>we are on it</i> & more';
+const REPLY_UPDATE = 'PUBMARK-UPDATE-32 a fix is out';
+const REPLY_RESOLVE = 'PUBMARK-RESOLVE-33 all good';
+
+async function replyWorld(pub: Record<string, unknown>): Promise<{ h: Harness; say: (text: string, over?: Record<string, unknown>) => Promise<number>; privateStrings: () => string[] }> {
+  const h = await harness({
+    alertTo: 'zq-oncall@example.com',
+    public: { title: 'Acme status', ...pub },
+    checks: [
+      { id: 'zq-int-ledger', name: 'ZQ ledger primary', url: 'http://127.0.0.1:9/zq-private-path', public: { name: 'Payments' } },
+      { id: 'zq-hidden-admin', name: 'ZQ hidden admin panel', url: 'http://127.0.0.1:9/zq-secret-admin' },
+    ],
+  });
+  await h.feed([FAIL, FAIL, FAIL]);
+  const inc = h.store.getOpenIncident('zq-int-ledger')!;
+  // Give the incident's ref and its thread id a marker, so the guard can look for them by name.
+  const oldThread = h.store.getIncident(inc.id)!.threadId!;
+  const thread = h.fake.threads.get(oldThread)!;
+  h.fake.threads.delete(oldThread);
+  thread.id = 'zq-thread-77aa';
+  for (const m of thread.messages) m.threadId = thread.id;
+  h.fake.threads.set(thread.id, thread);
+  h.store.updateIncident(inc.id, { threadId: thread.id });
+  const db = new DatabaseSync(h.dbPath);
+  db.prepare('UPDATE incidents SET ref = ? WHERE id = ?').run('zqr7a1', inc.id);
+  db.close();
+
+  const say = async (text: string, over: Record<string, unknown> = {}) => {
+    h.fake.addInbound(thread.id, { from: 'zq-oncall@example.com', text, ...over });
+    const applied = await h.poller.poll();
+    await h.notifier.flush();
+    h.clock.advance(60_000);
+    return applied;
+  };
+  // Ids Molted made up, which are private too: message ids, Message-ID headers, the mailbox address.
+  const privateStrings = () => [
+    h.fake.mailboxAddress,
+    ...thread.messages.flatMap((m) => [m.id, m.messageIdHeader ?? m.id]),
+    ...h.fake.sends.map((s) => s.requestId),
+  ];
+  return { h, say, privateStrings };
+}
+
+for (const [flagName, flags] of [['liveStates on', {}], ['liveStates off', { liveStates: false }]] as Array<[string, Record<string, unknown>]>) {
+  test(`replies in the thread of a published incident: only real publishing commands reach the public side (${flagName})`, async () => {
+    const w = await replyWorld(flags);
+    const { h } = w;
+    const server = await startPublicServer({ host: '127.0.0.1', port: 0, cacheMs: 0, status: () => buildPublicStatus({ config: h.config, store: h.store, now: h.clock.now() }) });
+    const look = async (stage: string, expectMarkers: string[], absentMarkers: string[]) => {
+      const model = buildPublicStatus({ config: h.config, store: h.store, now: h.clock.now() });
+      const pages: Array<[string, string]> = [['the public model', JSON.stringify(model)]];
+      for (const [where, path, init] of [['the public page', '/', {}], ['the public JSON', '/api/status', {}], ['/healthz', '/healthz', {}], ['a 404', '/zqr7a1', {}], ['a 405', '/', { method: 'POST' }]] as Array<[string, string, RequestInit]>) {
+        pages.push([where, await everything(await fetch(`${server.url}${path}`, init))]);
+      }
+      for (const [where, text] of pages) {
+        assertClean(`${where} (${stage}, ${flagName})`, text);
+        for (const secret of w.privateStrings()) assert.ok(!text.includes(secret), `an id from Molted (${secret}) leaked into ${where} (${stage})`);
+      }
+      const html = pages[1]![1];
+      const json = pages[2]![1];
+      for (const marker of expectMarkers) {
+        assert.equal(count(html, escHtml(marker)), 1, `${stage}: the page shows ${marker} once, escaped`);
+        assert.equal(count(json, JSON.stringify(marker).slice(1, -1)), 1, `${stage}: the JSON carries ${marker} once`);
+      }
+      for (const marker of absentMarkers) assert.ok(!html.includes(marker.slice(0, 16)) && !json.includes(marker.slice(0, 16)), `${stage}: ${marker} is not public yet`);
+      assert.ok(!html.includes('<i>we are on it</i>'));
+      return model;
+    };
+    try {
+      // Before anyone publishes: an ack with a private note under it, small talk, and three forged publishes.
+      assert.equal(await w.say('ack\nzq-private-note: my mobile is zq-555-0100'), 1);
+      assert.equal(await w.say('zq-garbage thanks, I am looking at the vault now'), 0);
+      assert.equal(await w.say('publish zq-forged-dmarc-fail this page was defaced', { dmarc: 'fail' }), 0);
+      assert.equal(await w.say('publish zq-forged-stranger this page was defaced', { from: 'zq-mallory@evil.test' }), 0);
+      assert.equal(await w.say('publish zq-forged-noauth this page was defaced', { noAuth: true }), 0);
+      let model = await look('before publish', [], [REPLY_PUBLISH, REPLY_UPDATE, REPLY_RESOLVE]);
+      assert.deepEqual(model.incidents, [], 'a refused publish leaves no public trace');
+      // The plants are real: the thread holds every one of those strings, and the pinger has read them.
+      const held = JSON.stringify([...h.fake.threads.get('zq-thread-77aa')!.messages]);
+      for (const what of ['a private line under an ack', 'a reply that is not a command', 'a forged publish with a DMARC fail', 'a forged publish from a stranger', 'the address of that stranger', 'a forged publish with no authentication results']) {
+        assert.ok(held.includes(NEEDLES[what]!), `the thread should hold ${what}`);
+      }
+      assert.equal(h.store.getIncident(h.store.getOpenIncident('zq-int-ledger')!.id)!.ref, 'zqr7a1');
+
+      // The owner publishes. Only the command's own line is public.
+      assert.equal(await w.say(`publish ${REPLY_PUBLISH}\nzq-second-line: this stays private\n> zq quoted alert text`), 1);
+      model = await look('published', [REPLY_PUBLISH], [REPLY_UPDATE, REPLY_RESOLVE]);
+      assert.equal(model.incidents.length, 1);
+      assert.match(model.incidents[0]!.id, /^[0-9a-f]{12}$/);
+      assert.equal(model.groups[0]!.components[0]!.state, 'outage');
+
+      // A forged update, a real one, more small talk and a status request.
+      assert.equal(await w.say('update zq-forged-update nothing to see', { dmarc: 'none' }), 0);
+      assert.equal(await w.say(`update monitoring ${REPLY_UPDATE}`), 1);
+      assert.equal(await w.say('status'), 1);
+      assert.equal(await w.say('resolve zq-forged-resolve', { flags: ['thread_anomaly'] }), 0);
+      model = await look('updated', [REPLY_PUBLISH, REPLY_UPDATE], [REPLY_RESOLVE]);
+      assert.equal(model.incidents[0]!.updates.length, 2);
+      assert.equal(model.incidents[0]!.resolvedAt, null, 'the forged resolve closed nothing');
+
+      assert.equal(await w.say(`resolve ${REPLY_RESOLVE}`), 1);
+      model = await look('resolved', [REPLY_PUBLISH, REPLY_UPDATE, REPLY_RESOLVE], []);
+      assert.ok(model.incidents[0]!.resolvedAt);
+      // The confirmations went to the owner with private details in them, and none of that is public.
+      const outbox = JSON.stringify(h.store.allOutbox());
+      assert.ok(outbox.includes('zqr7a1') && outbox.includes(REPLY_PUBLISH), 'the confirmation quotes the post and names the incident, privately');
+    } finally {
+      await server.close();
+      await h.cleanup();
+    }
+  });
+}

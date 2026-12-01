@@ -83,6 +83,13 @@ const COMMANDS_HELP = [
   '  status     the state of every check',
 ].join('\n');
 
+const PUBLISHING_HELP = [
+  'This check is on your public status page. Nothing is posted there unless you say so.',
+  '  publish            post this incident to the public page',
+  '  update <text>      add an update to the post',
+  '  resolve            close the post',
+].join('\n');
+
 /** One direct test email, outside the outbox. `key` makes it idempotent: the same key is sent once. */
 export async function sendTestAlert(molted: MoltedClient, alertTo: string, mailboxId: string, key: string): Promise<SendAnswer> {
   const text = [
@@ -123,7 +130,21 @@ export class Notifier {
   }
 
   private footer(incident: Incident): string {
-    return `${COMMANDS_HELP}\n\nIncident ${incident.ref}. Sent by molted-pinger.`;
+    return `${COMMANDS_HELP}${this.publishingHelp(incident.checkId)}\n\nIncident ${incident.ref}. Sent by molted-pinger.`;
+  }
+
+  /** The publishing commands, listed only for a check that is on the public status page. */
+  private publishingHelp(checkId: string): string {
+    const check = this.config.checks.find((c) => c.id === checkId);
+    if (!this.config.public || !check?.public) return '';
+    return `\n${PUBLISHING_HELP}`;
+  }
+
+  /** One sentence for the recovery email when the owner's post about this incident is still open. Nothing closes a post but the owner. */
+  private openPostReminder(incident: Incident): string {
+    const post = this.store.openPostForIncident(incident.id);
+    if (!post) return '';
+    return `The post on the public status page is still open, and it stays open until you reply resolve here or run incident resolve ${post.publicId}.`;
   }
 
   incidentOpened(incident: Incident, check: CheckConfig, result: CheckResult): void {
@@ -155,6 +176,7 @@ export class Notifier {
     const text = [
       `${check.name} has recovered.\n\nIt was ${incident.kind === 'down' || incident.escalatedAt ? 'down' : 'slow'} for ${formatDuration(closedAt - incident.openedAt)}, from ${formatUtc(incident.openedAt)} to ${formatUtc(closedAt)}.`,
       this.recentLines(check),
+      this.openPostReminder(incident),
       `Incident ${incident.ref} is closed. Sent by molted-pinger.`,
     ].filter(Boolean).join('\n\n');
     // Reminders that did not go out yet are pointless now.

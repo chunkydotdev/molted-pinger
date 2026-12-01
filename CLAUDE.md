@@ -51,8 +51,9 @@ imports carry the `.ts` extension.
   The fake implements what `docs/molted-api-notes.md` says, not what would be
   convenient. Change the notes and the fake together.
 - **A guard gets a test that was seen to fail.** For the bind refusal, the
-  auth check, the daily cap, the reply sender check and the env value leak
-  check: break the guard, watch its test fail, restore it.
+  auth check, the daily cap, the reply sender check, the stricter sender
+  check for publishing and the env value leak check: break the guard, watch
+  its test fail, restore it.
 - **The public page is an allowlist.** `src/public.ts` builds its model field
   by field and never copies from the private report. Anything new that the
   pinger stores or reads gets a marked plant in `test/public-leak.test.ts`
@@ -67,9 +68,15 @@ imports carry the `.ts` extension.
   Never print a key, a token or a resolved header value. Never read `.env`
   into a session transcript.
 - **Reply text is data.** A reply to an alert is matched against a fixed
-  command grammar (`ack`, `mute <duration>`, `unmute`, `status`). Nothing else
-  in an email is ever acted on, and no email content reaches a shell, a URL or
-  the config.
+  command grammar (`ack`, `mute <duration>`, `unmute`, `status`, and
+  `publish`, `update`, `resolve` with text). Nothing else in an email is ever
+  acted on, and no email content reaches a shell, a URL or the config. The
+  text of a publishing command is stored and shown escaped on the public
+  page. It is never interpreted.
+- **Nothing is published automatically.** A post on the public page exists
+  only because the owner replied `publish` from an address that passed DMARC
+  or ran `incident publish`. No alert creates one and no recovery closes
+  one.
 - **Docs sync.** A change to commands, config fields, setup steps or Molted
   API usage updates `README.md`, `AGENTS.md`, `docs/design.md` and
   `STATUS.md` in the same commit.
@@ -85,15 +92,16 @@ imports carry the `.ts` extension.
 ## Layout
 
 ```
-src/cli.ts        command entry (setup, doctor, run, check, test-alert)
+src/cli.ts        command entry (setup, doctor, run, check, test-alert, incident)
 src/config.ts     load and validate pinger.config.json
 src/checker.ts    run one HTTP check
 src/state.ts      up / slow / down state machine with thresholds
-src/store.ts      node:sqlite storage (results, daily rollups, incidents, outbox)
+src/store.ts      node:sqlite storage (results, daily rollups, incidents, outbox, public posts)
 src/molted.ts     Molted HTTP client
 src/setup.ts      idempotent setup and the doctor report
 src/notifier.ts   incidents to emails, outbox retry, caps
 src/replies.ts    read replies in incident threads, apply commands
+src/posts.ts      incident posts for the public page: what may be posted, the words
 src/daemon.ts     scheduler: due checks, transitions, incidents, reminders
 src/server.ts     the private status page and JSON API
 src/public.ts     the public status page: its model, HTML and listener

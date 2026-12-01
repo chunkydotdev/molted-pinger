@@ -150,6 +150,60 @@ function toIncident(r: Row): Incident {
   };
 }
 
+// ---- public incident posts: types and schema (the publishing slice) ----------------
+//
+// What the owner publishes to the public status page. A post is never a view of a monitor
+// incident: it has its own random id, its own words, and at most a link to the incident it
+// was written about. `update_id` is stable and unique, and `announced_at` stays NULL until a
+// later slice has told subscribers about that update, so "not announced yet" is
+// `WHERE announced_at IS NULL ORDER BY id`.
+
+export type PostImpact = 'outage' | 'degraded';
+export type PostStatus = 'investigating' | 'identified' | 'monitoring' | 'resolved';
+export type PostSource = 'reply' | 'cli';
+
+export interface PostUpdate {
+  /** Random and stable. Never reused, never derived from anything private. */
+  id: string;
+  status: PostStatus;
+  text: string;
+  at: number;
+  source: PostSource;
+}
+
+export interface PublicPost {
+  /** Random. Never the monitor's incident ref. */
+  publicId: string;
+  title: string;
+  impact: PostImpact;
+  /** The monitor incident this post was written about, if any. Private. */
+  incidentId: number | null;
+  createdAt: number;
+  resolvedAt: number | null;
+  /** `checkId` is internal and only ever compared. `name` is the public name at the time of publishing. */
+  components: Array<{ checkId: string; name: string }>;
+  /** Oldest first. */
+  updates: PostUpdate[];
+}
+
+const POSTS_SCHEMA = `
+CREATE TABLE IF NOT EXISTS public_posts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, public_id TEXT NOT NULL UNIQUE, title TEXT NOT NULL, impact TEXT NOT NULL,
+  incident_id INTEGER, created_at INTEGER NOT NULL, resolved_at INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS public_posts_one_open_per_incident ON public_posts(incident_id) WHERE incident_id IS NOT NULL AND resolved_at IS NULL;
+CREATE INDEX IF NOT EXISTS public_posts_resolved ON public_posts(resolved_at);
+CREATE TABLE IF NOT EXISTS public_post_components (
+  post_id INTEGER NOT NULL, position INTEGER NOT NULL, check_id TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (post_id, check_id)
+);
+CREATE TABLE IF NOT EXISTS public_post_updates (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, update_id TEXT NOT NULL UNIQUE, post_id INTEGER NOT NULL, status TEXT NOT NULL, text TEXT NOT NULL,
+  at INTEGER NOT NULL, source TEXT NOT NULL, source_message_id TEXT UNIQUE, announced_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS public_post_updates_post ON public_post_updates(post_id, id);
+CREATE INDEX IF NOT EXISTS public_post_updates_unannounced ON public_post_updates(id) WHERE announced_at IS NULL;
+`;
+
 function toOutbox(r: Row): OutboxItem {
   return {
     id: r.id as number, incidentId: r.incident_id as number | null, checkId: r.check_id as string | null, event: r.event as OutboxEvent,
@@ -166,6 +220,7 @@ export class Store {
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
+    this.db.exec(POSTS_SCHEMA);
     this.db.exec(SCHEMA);
   }
 
@@ -402,6 +457,113 @@ export class Store {
 
   pruneOutbox(olderThan: number): void {
     this.db.prepare("DELETE FROM outbox WHERE status != 'pending' AND created_at < ?").run(olderThan);
+  }
+
+  // ---- public incident posts ---------------------------------------------------
+  //
+  // Every write is one IMMEDIATE transaction, so the daemon and a CLI process writing at the
+  // same moment queue up behind each other (busy_timeout) and never see half a post.
+
+  private postTx<T>(fn: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const value = fn();
+      this.db.exec('COMMIT');
+      return value;
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  private loadPost(r: Row): PublicPost {
+    const components = this.db.prepare('SELECT check_id, name FROM public_post_components WHERE post_id = ? ORDER BY position').all(r.id as number) as Row[];
+    const updates = this.db.prepare('SELECT update_id, status, text, at, source FROM public_post_updates WHERE post_id = ? ORDER BY id').all(r.id as number) as Row[];
+    return {
+      publicId: r.public_id as string, title: r.title as string, impact: r.impact as PostImpact, incidentId: r.incident_id as number | null,
+      createdAt: r.created_at as number, resolvedAt: r.resolved_at as number | null,
+      components: components.map((c) => ({ checkId: c.check_id as string, name: c.name as string })),
+      updates: updates.map((u) => ({ id: u.update_id as string, status: u.status as PostStatus, text: u.text as string, at: u.at as number, source: u.source as PostSource })),
+    };
+  }
+
+  /**
+   * Store a new post with its first update. Refused when the incident it links to already has
+   * an open post, or when the reply message it came from already made an update.
+   */
+  createPost(p: {
+    title: string; impact: PostImpact; incidentId: number | null; components: Array<{ checkId: string; name: string }>;
+    status: PostStatus; text: string; at: number; source: PostSource; sourceMessageId?: string | null;
+  }): PublicPost | 'incident_has_open_post' | 'duplicate_message' {
+    return this.postTx(() => {
+      if (p.sourceMessageId && this.hasUpdateFromMessage(p.sourceMessageId)) return 'duplicate_message';
+      if (p.incidentId !== null && this.db.prepare('SELECT 1 FROM public_posts WHERE incident_id = ? AND resolved_at IS NULL').get(p.incidentId)) return 'incident_has_open_post';
+      const publicId = randomBytes(6).toString('hex');
+      const row = this.db.prepare('INSERT INTO public_posts(public_id, title, impact, incident_id, created_at, resolved_at) VALUES (?, ?, ?, ?, ?, ?) RETURNING *')
+        .get(publicId, p.title, p.impact, p.incidentId, p.at, p.status === 'resolved' ? p.at : null) as Row;
+      const addComponent = this.db.prepare('INSERT INTO public_post_components(post_id, position, check_id, name) VALUES (?, ?, ?, ?)');
+      p.components.forEach((c, i) => addComponent.run(row.id as number, i, c.checkId, c.name));
+      this.db.prepare('INSERT INTO public_post_updates(update_id, post_id, status, text, at, source, source_message_id) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run(randomBytes(8).toString('hex'), row.id as number, p.status, p.text, p.at, p.source, p.sourceMessageId ?? null);
+      return this.loadPost(row);
+    });
+  }
+
+  /** Add an update to an open post. A `resolved` update closes it. Updates are never edited or deleted. */
+  addPostUpdate(u: { publicId: string; status: PostStatus; text: string; at: number; source: PostSource; sourceMessageId?: string | null }): PublicPost | 'not_found' | 'already_resolved' | 'duplicate_message' {
+    return this.postTx(() => {
+      if (u.sourceMessageId && this.hasUpdateFromMessage(u.sourceMessageId)) return 'duplicate_message';
+      const row = this.db.prepare('SELECT * FROM public_posts WHERE public_id = ?').get(u.publicId) as Row | undefined;
+      if (!row) return 'not_found';
+      if (row.resolved_at !== null) return 'already_resolved';
+      this.db.prepare('INSERT INTO public_post_updates(update_id, post_id, status, text, at, source, source_message_id) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run(randomBytes(8).toString('hex'), row.id as number, u.status, u.text, u.at, u.source, u.sourceMessageId ?? null);
+      if (u.status === 'resolved') this.db.prepare('UPDATE public_posts SET resolved_at = ? WHERE id = ?').run(u.at, row.id as number);
+      return this.loadPost(this.db.prepare('SELECT * FROM public_posts WHERE id = ?').get(row.id as number) as Row);
+    });
+  }
+
+  getPost(publicId: string): PublicPost | null {
+    const r = this.db.prepare('SELECT * FROM public_posts WHERE public_id = ?').get(publicId) as Row | undefined;
+    return r ? this.loadPost(r) : null;
+  }
+
+  /** The open post written about this monitor incident. There is at most one. */
+  openPostForIncident(incidentId: number): PublicPost | null {
+    const r = this.db.prepare('SELECT * FROM public_posts WHERE incident_id = ? AND resolved_at IS NULL').get(incidentId) as Row | undefined;
+    return r ? this.loadPost(r) : null;
+  }
+
+  /** Open posts, newest first. */
+  openPosts(): PublicPost[] {
+    return (this.db.prepare('SELECT * FROM public_posts WHERE resolved_at IS NULL ORDER BY created_at DESC, id DESC').all() as Row[]).map((r) => this.loadPost(r));
+  }
+
+  /** Posts resolved after `resolvedAfter`, most recently resolved first. */
+  resolvedPosts(resolvedAfter: number, limit: number): PublicPost[] {
+    return (this.db.prepare('SELECT * FROM public_posts WHERE resolved_at IS NOT NULL AND resolved_at > ? ORDER BY resolved_at DESC, id DESC LIMIT ?').all(resolvedAfter, limit) as Row[]).map((r) => this.loadPost(r));
+  }
+
+  /** What the public page shows, read in one snapshot so a writer in another process cannot be seen halfway. */
+  postsForPage(resolvedAfter: number, limit: number): { open: PublicPost[]; resolved: PublicPost[] } {
+    this.db.exec('BEGIN');
+    try {
+      return { open: this.openPosts(), resolved: this.resolvedPosts(resolvedAfter, limit) };
+    } finally {
+      this.db.exec('COMMIT');
+    }
+  }
+
+  /** True when this reply message already made an update. The second lock against posting a reply twice. */
+  hasUpdateFromMessage(messageId: string): boolean {
+    return this.db.prepare('SELECT 1 FROM public_post_updates WHERE source_message_id = ?').get(messageId) !== undefined;
+  }
+
+  /** Incidents with a thread whose post is still open, however long ago the incident itself closed. */
+  incidentsWithOpenPosts(): Incident[] {
+    return (this.db.prepare(
+      'SELECT i.* FROM incidents i JOIN public_posts p ON p.incident_id = i.id WHERE p.resolved_at IS NULL AND i.thread_id IS NOT NULL ORDER BY i.id',
+    ).all() as Row[]).map(toIncident);
   }
 
   // ---- processed reply messages ---------------------------------------------

@@ -268,6 +268,24 @@ test('building without a public section is refused', () => {
   } finally { store.close(); tmp.cleanup(); }
 });
 
+test('a published incident adds exactly these fields to the model, and nothing of the monitor incident behind it', async () => {
+  const { publishPost } = await import('../src/posts.ts');
+  const w = world();
+  try {
+    w.set('web', 'down');
+    const inc = w.store.openIncident('web', 'down', 'Web check', T0 - 60_000);
+    w.store.updateIncident(inc.id, { threadId: 'thread-of-the-incident' });
+    const r = publishPost(w.store, w.config, { checkIds: ['web'], now: T0 - 30_000, source: 'reply', incident: inc, messageId: 'message-of-the-reply' });
+    assert.ok(r.ok);
+    const s = JSON.parse(JSON.stringify(w.build())) as PublicStatus;
+    assert.equal(s.incidents.length, 1);
+    assert.deepEqual(Object.keys(s.incidents[0]!).sort(), ['components', 'id', 'impact', 'resolvedAt', 'startedAt', 'title', 'updates']);
+    assert.deepEqual(Object.keys(s.incidents[0]!.updates[0]!).sort(), ['at', 'id', 'status', 'text']);
+    const text = JSON.stringify(s) + renderPublicPage(s);
+    for (const priv of [inc.ref, 'thread-of-the-incident', 'message-of-the-reply', 'Web check', 'dev@example.com']) assert.ok(!text.includes(priv), priv);
+  } finally { w.cleanup(); }
+});
+
 // ---- the page -----------------------------------------------------------------
 
 test('the page shows the title, the overall line, groups, components and an empty incident area', () => {
