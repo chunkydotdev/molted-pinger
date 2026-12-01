@@ -23,7 +23,9 @@ Your coding agent can set it up for you. You click one link in an email.
   response time per check, recent incidents, and a warning when a check has
   stopped producing results.
 - Optional, and in progress: a public status page for your product, on its
-  own port, showing only the checks you mark as public.
+  own port, showing only the checks you mark as public. You post incidents
+  to it by replying `publish` to the alert email, or from the command line.
+  Email subscribers are not built yet.
 - One Node process and one SQLite file. No dependencies to install, no build.
 
 ## Quickstart with an agent (60 seconds of your time)
@@ -145,10 +147,11 @@ Environment variables:
 ## Public status page (in progress)
 
 The page described so far is yours and sits behind a password. A second page
-can be shown to your users, for example on `status.example.com`. This is the
-first part of it. **Incident posts and email subscribers are not built yet.**
-Today the page shows your components and their state, and its incident list
-is always empty.
+can be shown to your users, for example on `status.example.com`. It shows
+your components and their state, and the incidents you post to it. **Email
+subscribers are not built yet**, and neither are 90 days of history or a
+logo. Posting works, and it has only been tested against the in-repo fake of
+Molted so far, not against production (`STATUS.md`).
 
 Switch it on with a `public` section, and mark the checks that belong on it:
 
@@ -176,19 +179,76 @@ serves `http://127.0.0.1:8378`.
 - **The state is live.** A failing check shows as an outage on the public
   page as soon as the monitor sees it, before you have said anything. Set
   `public.liveStates` to `false` if you do not want that. Every component
-  then reads operational, and it stays that way until incident posts exist.
+  then reads operational until you post an incident that names it.
+- **Incidents are yours to post.** Nothing is ever posted automatically. A
+  failing check emails you, and the page gets an incident only when you
+  reply `publish` or run `incident publish` (see "Posting incidents"
+  below). A recovery does not close your post either. The recovery email
+  reminds you that it is still open.
 - **Unknown means unknown.** A component with no fresh result is shown as
   unknown, never as operational.
 - **No password.** The public page has none, on any address, because it has
   nothing private to show. It is a separate listener with three routes: `/`,
   `/api/status` and `/healthz`. The private page keeps its password rule.
-- **What you write is published.** `title`, `description`, `url` and the
-  public names are shown as written. `${env:NAME}` is not filled in there.
+- **What you write is published.** `title`, `description`, `url`, the
+  public names and the text of your posts are shown as written, escaped,
+  and never turned into links or markup. `${env:NAME}` is not filled in.
 - No script, nothing loaded from another host, and it may be indexed by
   search engines.
 
 To put it on the internet with the Docker tunnel, point the hostname at
 `http://pinger:8378` (see below).
+
+### Posting incidents
+
+A post has a title, the components it affects, an impact (`outage` or
+`degraded`) and a list of updates. Each update has a status
+(`investigating`, `identified`, `monitoring` or `resolved`), your text and a
+time. Open posts are at the top of the page. Resolved ones stay under "Past
+incidents" for 14 days. Updates are never edited or deleted.
+
+**By reply.** Answer the alert email of an incident whose check has a
+`public` block:
+
+| Reply | Effect |
+|---|---|
+| `publish` | Posts the incident, with the sentence "We are investigating an issue with API." |
+| `publish <text>` | Posts it with your text |
+| `update <text>` | Adds an update with the status `identified` |
+| `update monitoring <text>` | Adds an update with the status `monitoring`. `update investigating <text>` works the same way |
+| `resolve` or `resolve <text>` | Adds the last update and closes the post. Without text it says "This incident is resolved." |
+
+The text is the rest of that one line, at most 500 characters. Nothing from
+later lines or from the quoted email is posted. Keep it on one line: a mail
+program that wraps long lines cuts the text at the wrap. The answer in the
+thread quotes exactly what was posted, so you see it at once. A slow
+incident is posted as `degraded` and a down one as `outage`.
+
+Every publishing reply is answered. If nothing was posted, the answer says
+why (the check has no `public` block, there is no open post to update, the
+incident already has an open post). The one exception is a reply that fails
+the sender check below. That one is ignored without an answer, and the
+reason is in the log (`reply_ignored`).
+
+**From the command line**, for agents, and for incidents the monitor did not
+see:
+
+```text
+node src/cli.ts incident publish --check <id> [--check <id>] [--impact outage|degraded] [--title <text>] [--text <text>]
+node src/cli.ts incident update <post id> [--status investigating|identified|monitoring] --text <text>
+node src/cli.ts incident resolve <post id> [--text <text>]
+node src/cli.ts incident list [--json] [--all]
+```
+
+`publish`, `update` and `resolve` print the post as JSON (its `id` is what
+`update` and `resolve` take) and exit 0. When nothing was posted they exit 1
+and the JSON has `ok: false`, an `error` code and a `message`. `--impact` can
+be left out when the check has an open monitor incident: the post then takes
+its impact from it and is linked to it, so `update` and `resolve` by reply
+work on it too. These commands need no Molted key and send nothing. They
+write to the same database the running monitor reads, so a post shows on the
+page within a few seconds, with no restart. With Docker, run them in the
+running container: `docker compose exec pinger node src/cli.ts incident list`.
 
 ## Commands
 
@@ -198,6 +258,8 @@ node src/cli.ts setup --email <address> [--name <your name>] [--wait]
 node src/cli.ts doctor                             read-only health report as JSON
 node src/cli.ts check [--json]                     run every check once, send nothing
 node src/cli.ts test-alert [--json]                send one test email
+node src/cli.ts incident publish|update|resolve|list
+                                                   post to the public status page, see "Posting incidents"
 npm start                                          run the monitor
 ```
 
@@ -247,6 +309,7 @@ Reply to any alert email. The command has to be the first line of your reply.
 | `mute 2h` | No emails for this check for 2 hours, a recovery included. `m`, `h` or `d`, at most 30 days |
 | `unmute` | Undo a mute |
 | `status` | An answer with the state of every check |
+| `publish`, `update <text>`, `resolve` | Post the incident to the public status page, add to the post, close it. Only for a check with a `public` block. See "Posting incidents" |
 
 Replies are read once a minute. A command gets a short confirmation in the
 thread. Anything else in a reply is ignored.
@@ -258,14 +321,23 @@ thread. Anything else in a reply is ignored.
   route except `/healthz` asks for HTTP Basic auth. Any username works.
 - **Use HTTPS in front of it if you expose it.** Basic auth over plain HTTP
   sends the password in the clear. The pinger does not do TLS itself.
-- **Reply text is data.** A reply is compared against four fixed commands.
-  Nothing in an email ever reaches a shell, a URL or the config.
+- **Reply text is data.** A reply is compared against a short list of fixed
+  commands. Nothing in an email ever reaches a shell, a URL or the config.
+  The text after `publish`, `update` or `resolve` is stored and shown on the
+  public page as plain text, escaped. It is never read as a command, a link
+  or markup.
 - **Who can send commands.** A reply counts only if it is in the incident's
   own thread, comes from `alertTo`, and Molted put no warning flag on it.
   Molted links a message into a thread by the alert's own Message-ID or with
   a DMARC pass for the sender, so a reply with a forged From lands elsewhere
-  and is never read. The worst a forged command could do is silence alerts,
-  which is why `mute` is capped at 30 days and the page shows mutes.
+  and is never read. The worst a forged `ack` or `mute` could do is silence
+  alerts, which is why `mute` is capped at 30 days and the page shows mutes.
+- **Who can publish.** A forged `publish` would deface a page anyone can
+  read, so those three commands need more. On top of the rule above, Molted
+  has to report that your mail provider's DMARC check for the message came
+  out as `pass`. A missing result is a refusal, not a maybe. If your replies
+  are refused for this, your address's domain does not pass DMARC at Molted:
+  post from the command line instead.
 - **The Molted key** is in `data/credentials.json` (mode 0600, gitignored).
   It is an admin key for a workspace that only this monitor uses. Do not
   reuse a key from a workspace that holds other mail.
@@ -308,7 +380,7 @@ needs no host port, and plain `docker compose up -d` stays as it was.
 - **Not a hosted service.** It runs where you run it. If that machine is
   down, nothing alerts you. Run it somewhere other than the thing it watches.
 - **Not an uptime SLA tool.** One location, one process, no history beyond a
-  week of results. The public status page has no incident posts and no
+  week of results. The public status page has incident posts and no
   subscribers yet. The uptime figures on the page
   are what this one monitor saw, nothing more.
 - **Not a pager.** It sends email, to one address. No SMS, no on-call

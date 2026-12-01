@@ -182,6 +182,9 @@ of the reply text is matched, case-insensitively, against:
   At most 30 days.
 - `unmute`
 - `status`: reply with the current state of every check.
+- `publish`, `update <text>` and `resolve`: post to the public status page.
+  They take text, need more trust and have their own rules. See "Publishing
+  incidents" below.
 
 The line has to be the command and nothing else (one trailing `.` or `!` is
 allowed, and it is at most 40 characters). Anything else is ignored, and
@@ -195,8 +198,10 @@ A message is acted on only when all of this holds:
   spoofed reply lands in a new thread, which the pinger never reads;
 - its direction is `inbound`;
 - its sender is `alertTo` (compared without case, a display name is fine);
-- Molted put no flag on it (`agentGuidance.flags` is empty) and its injection
-  risk is not medium or high;
+- Molted put no flag on it other than `injection_risk`, does not recommend
+  isolating it, its injection risk is not high and its DMARC result is not
+  `fail`. `injection_risk` below high is let through because Molted sets it
+  on an honest reply that quotes the alert;
 - it was not processed before. Message ids are remembered.
 
 Mute details: a muted check's alerts are dropped when they would be sent, not
@@ -316,10 +321,8 @@ is never passed on.
 ## Public status page
 
 A `public` section in the config switches on a second page that anyone may
-read: the state of the parts of a product, by the names the owner chose. It is
-the first slice of a larger feature. Incident posts written by the owner and
-email subscribers are not built yet, and the page says "No incidents
-reported." until they are.
+read: the state of the parts of a product, by the names the owner chose, and
+the incidents the owner posts to it. Email subscribers are not built yet.
 
 Without the section nothing changes: no listener, no log line, and the
 variables below are not read.
@@ -386,7 +389,11 @@ further. The whole shape:
   "groups": [
     { "name": "Platform", "components": [ { "name": "API", "state": "outage", "history": ["operational", "outage"] } ] }
   ],
-  "incidents": []
+  "incidents": [
+    { "id": "3f9a1c2b7d4e", "title": "Outage affecting API", "impact": "outage", "components": ["API"],
+      "startedAt": "2026-12-01T11:40:00.000Z", "resolvedAt": null,
+      "updates": [ { "id": "8c1d0e5a9b2f4c67", "status": "investigating", "text": "We are investigating an issue with API.", "at": "2026-12-01T11:40:00.000Z" } ] }
+  ]
 }
 ```
 
@@ -412,12 +419,12 @@ further. The whole shape:
   whatever the monitor sees, until a published incident says otherwise.
   History is hidden as well because a strip of failures beside the word
   operational would publish exactly what the switch is there to hold back.
-  Publishing is a later slice, so today that means operational. The seam is
-  `publishedState(checkId, published)`: it takes the published incidents
-  and returns the worst impact an unresolved one declares for that check.
-  `buildPublicStatus` already accepts `published` and nothing passes it yet.
-- **`incidents`** is always empty in this slice. The monitor's own incidents
-  are private and are never copied into it.
+  `publishedState(checkId, published)` takes the open posts and returns the
+  worst impact one of them declares for that check.
+- **`incidents`** holds only what the owner posted ("Publishing incidents"
+  below). The monitor's own incidents are private and are never copied into
+  it. A value in a post is one more kind of public value beside the three
+  above: words the owner chose to publish.
 
 ### The page
 
@@ -460,6 +467,221 @@ Its own listener with its own route table, in `src/public.ts`.
   public port cannot be bound, `run` stops with an error instead of running
   without the page the config asked for.
 
+### Publishing incidents
+
+The page shows an incident only when the owner posts one. A failing check
+alerts the owner privately, as it always did, and the public page gets a post
+when the owner answers that alert with `publish`, or runs `incident publish`.
+Nothing here is automatic, in either direction: no alert creates a post, and
+no recovery closes one.
+
+**What a post is.** A public id, a title, the affected public components, an
+impact (`outage` or `degraded`), an optional link to the monitor incident it
+was written about, and a list of updates. An update has an id, a status
+(`investigating`, `identified`, `monitoring`, `resolved`), text and a time. A
+post is open until it has a `resolved` update. Updates are never edited or
+deleted in this slice, and neither are posts.
+
+**Storage.** Three tables in the same SQLite file: `public_posts`,
+`public_post_components` and `public_post_updates`.
+
+- The public id is 12 random hex characters and an update id is 16. Neither
+  is derived from anything. The monitor's incident ref is never used as one:
+  the ref is in every alert subject, so it is private.
+- A component row holds the internal check id and the public name as it was
+  when the post was made. The id is only ever compared, to work out which
+  component a post touches. The name is what the page shows. A post keeps
+  the name it was published under: when the check is renamed, made private
+  or removed from the config later, the post still says what it said. It
+  was public when it was written.
+- At most one open post per monitor incident. A partial unique index says
+  so in the database, so two processes cannot both create one.
+- An update made from a reply stores the id of that reply message, unique.
+- **For the subscriber slice.** Every update has a stable id and an
+  `announced_at` column that is NULL until someone has told subscribers
+  about it. "Not announced yet" is `WHERE announced_at IS NULL ORDER BY id`,
+  with an index for it. Nothing reads or writes that column today. One thing
+  the next slice has to decide: updates that exist before it ships are all
+  NULL, and it must mark them as announced when it first runs, or it would
+  email old news.
+
+**The reply commands.** Read from the first non-empty line of a reply in the
+incident's thread, like every other command:
+
+| Line | Effect |
+|---|---|
+| `publish` or `publish <text>` | Creates the post for the incident's check, with a first update `investigating` |
+| `update <text>` | Adds an update, status `identified` |
+| `update monitoring <text>`, `update investigating <text>` | Adds an update with that status |
+| `resolve` or `resolve <text>` | Adds the `resolved` update and closes the post |
+
+- The word has to stand alone, followed by nothing, by one `.` or `!`, or by
+  white space and text. `published`, `update: on it` and `republish` are not
+  commands. The 40 character limit of the other commands does not apply.
+- **The text is the rest of the command's own line.** Nothing from a later
+  line is used, so a signature, a phone number under the command or the
+  quoted alert is never posted. A lone carriage return, a form feed, a
+  vertical tab and the Unicode line separators end the line as well. One
+  cost: a mail program that hard-wraps a long line cuts the text at the
+  wrap. The confirmation shows what was posted, so the owner sees it.
+- **Cleaning.** Characters that end a line or separate words become one
+  space. Every other control character is removed, and so are the characters
+  that change the direction text is drawn in and the byte order mark. Runs
+  of white space become one space and the ends are trimmed. Then it is cut
+  to 500 characters, counted as characters and never through the middle of
+  one. Text that is empty after cleaning counts as no text.
+- **The text is never interpreted.** It is stored as cleaned and escaped
+  where it is shown. An address in it is not made a link and markup is shown
+  as typed. The log lines for a post carry the public id and the status,
+  never the text.
+- **Default words** when no text is given use public names only: "We are
+  investigating an issue with API." and "This incident is resolved." With
+  several components the names are joined ("API and Website"). The default
+  title is "Outage affecting API" or "Degraded performance affecting API".
+  A reply cannot set the title. `incident publish --title` can.
+- **Impact** of a post made by reply comes from the incident at that moment:
+  a down incident is an `outage`, a slow one is `degraded`. It does not
+  change afterwards. A slow incident that turns down after it was posted
+  keeps a `degraded` post. With `liveStates` on the component shows the
+  outage anyway. With it off the owner resolves the post and publishes a new
+  one. Changing a post's impact is not built.
+- `update` and `update monitoring` with no text are answered with "An update
+  needs text" and post nothing. An empty update would say nothing to the
+  public. `update identified <text>` is not a form: `identified` is the
+  default, and the word would be posted as part of the text.
+
+**Rules, and what the owner hears.** Every publishing command that passes the
+trust check is answered in the thread, whether it posted or not:
+
+- No `public` section, or the incident's check has no `public` block:
+  "Nothing was posted." and why.
+- `update` or `resolve` with no open post for this incident: "Nothing was
+  posted. This incident has no open post on the public status page. Reply
+  publish first."
+- A second `publish` while the incident's post is open: "Nothing new was
+  posted", with the title and id of the open post. No duplicate.
+- A `publish` after the incident's earlier post was resolved creates a new
+  post. So does a `publish` in the thread of an incident that has already
+  recovered. The owner may want to post after the fact.
+- On success the confirmation says where it went and quotes the post: title,
+  affected components, status, the exact text, and the post's id. If the
+  text was cut to 500 characters it says so.
+
+`ack`, `mute`, `unmute` and `status` are unchanged, including what counts as
+one and who may send it.
+
+**Stricter trust for publishing.** `ack` and `mute` are accepted when the
+sender is `alertTo`, the only flag is `injection_risk` below high and the
+DMARC result is not `fail`. That is a rule about what is not known to be
+forged. A forged `publish` would deface a page anyone reads and, once
+subscribers exist, email all of them, so for `publish`, `update` and
+`resolve` the pinger additionally requires that Molted reports
+`agentGuidance.emailAuth.dmarc` as exactly `pass`. No authentication results,
+results without a DMARC verdict, `none`, an error value and `fail` are all
+refusals (`molted-api-notes.md`, Threads, says what Molted reports there and
+that a pass a message claims about itself is not reported as `pass`).
+
+A refused publishing command gets no post, no answer and no public trace.
+The only trace is the log line `reply_ignored` with the reason. It is not
+answered because the point of the refusal is that nobody knows who wrote it.
+The cost is that an owner whose mail does not pass DMARC hears nothing when
+they reply `publish`. `README.md` and `AGENTS.md` say so and point to the
+command line. Nothing was loosened for the other commands.
+
+**Not posting twice.** Two locks. The list of processed message ids, which
+every command already had, is written before a reply is acted on and
+survives a restart. And every update made from a reply stores that message's
+id in a unique column, checked inside the write transaction, so a reply
+cannot make a second update even if the first list were lost.
+
+**Recovery.** When the monitor's incident recovers and its post is still
+open, the recovery email carries one more sentence: "The post on the public
+status page is still open, and it stays open until you reply resolve here or
+run incident resolve <id>." The post stays open. A post can outlive its
+incident by any length of time.
+
+**Reading old threads.** Replies are normally read in the threads of open
+incidents and of incidents closed in the last 24 hours. While an incident's
+post is open, its thread keeps being read after those 24 hours too, for the
+three publishing commands only, so "reply resolve here" in the recovery
+email stays true. `ack` and `mute` in such a thread are ignored, as before.
+It is the same thread read the poller already does, one per open post.
+
+**The alert email** of a check with a `public` block lists the three
+publishing commands under the others, and says that nothing is posted unless
+the owner says so. Alerts of other checks are unchanged.
+
+**From the command line.** For agents, and for posts with no monitor
+incident behind them.
+
+```text
+incident publish --check <id> [--check <id>] [--impact outage|degraded] [--title <text>] [--text <text>]
+incident update <post id> [--status investigating|identified|monitoring] --text <text>
+incident resolve <post id> [--text <text>]
+incident list [--json] [--all]
+```
+
+- `publish`, `update` and `resolve` always print JSON: `{ok: true, post}`
+  with the post's public fields and whether a monitor incident is behind it,
+  or `{ok: false, error, message}`. Exit code 0 when it was posted, 1 when
+  nothing was. The message is on stderr too. `list` prints a table, or JSON
+  with `--json`. It shows open posts and those resolved in the last 14 days,
+  or every post with `--all`.
+- They need the config (to know which checks are public) and the database.
+  They need no Molted key and make no network call.
+- A check must exist and have a `public` block. `--check` can be repeated.
+- When exactly one check is named and it has an open monitor incident, the
+  post is linked to that incident. Then `update` and `resolve` by reply work
+  on it, the recovery email mentions it, and a second `publish` for it is
+  refused with `already_open` and the id of the open post. A post for
+  several checks, or for a check with no open incident, has no link, and
+  nothing stops a second one.
+- `--impact` is required unless the link gives one. A post about something
+  the monitor did not see has no state to take it from, and guessing either
+  way would be a public claim.
+- Text that is too long is an error here (`text_too_long`), not a silent
+  cut. A reply is cut because the owner cannot easily retry from an inbox.
+  A title is at most 120 characters. `update` needs `--text`.
+  `--status resolved` is refused: closing a post is `resolve`.
+
+**Two processes, one database.** The CLI writes while the daemon runs. What
+keeps that safe: the database is in WAL mode with a 5 second busy timeout
+(both were already set), every post write is one `BEGIN IMMEDIATE`
+transaction, so a writer waits for the other instead of failing and a post
+with its components and first update appears whole or not at all, and the
+page reads the posts inside one read transaction, so it never sees half of
+another process's write. The daemon reads the database again every time it
+builds the page, at most every 5 seconds, so a post from the CLI is on the
+page within that time. How that is known: a test starts the real daemon,
+posts from a second process and waits for the post on the daemon's public
+listener, then runs twelve CLI writers at once beside the daemon, which
+writes results and a heartbeat the whole time. All twelve succeed, every row
+is there, `PRAGMA integrity_check` says `ok` and the daemon logs no error.
+Not covered: a database on a network file system, where SQLite's locking
+is not reliable, and two containers sharing a volume (use `docker compose
+exec` to run the command inside the running container).
+
+**On the page and in the JSON.** `incidents` holds open posts first, newest
+first, and then posts resolved in the last 14 days, most recently resolved
+first, 50 at most. Older posts stay in the database and leave the page. Each
+entry has `id`, `title`, `impact`, `components` (public names), `startedAt`,
+`resolvedAt` (null while open) and `updates`, newest first, each with `id`,
+`status`, `text` and `at`. The page shows open posts under the headline as
+"Current incidents", above the components, and resolved ones under "Past
+incidents". With no posts at all the past list says "No incidents reported."
+
+**Component state.** With `liveStates` on, a component shows the worse of
+what the monitor sees and the worst impact an open post declares for it. The
+order is outage, degraded, unknown, operational: a stale component with an
+open `degraded` post reads degraded, because what the owner declared comes
+before what nobody knows. A post can only make a component look worse than
+the monitor says, never better. With `liveStates` off the state comes from
+open posts only. The overall line is computed from those states as before.
+
+**Not built.** Editing or deleting a post or an update, changing a post's
+impact or title, posts on the private page or in the `status` reply,
+scheduled maintenance, RSS, and any email to anyone but the owner.
+
 ### The leak guard
 
 `test/public-leak.test.ts`. It builds a config and a database that hold one
@@ -474,6 +696,24 @@ then asserts that neither a named needle nor the marker itself appears in the
 public model, the page, the JSON, a 404, a 405, a 500, `/healthz`, or any
 response header.
 
+Since publishing exists it also plants posts. In every state there is an open
+post behind the open incident (whose ref, thread id, root message id and
+reply message id are all marked) and a resolved post behind the closed
+incident, and an attempt to post about the check that is not public, which
+must be refused. A second part runs the reply path against the fake Molted:
+a real incident and thread with marked ref and thread id, the owner's `ack`
+with a private line under it, a reply that is no command, a `publish` with a
+DMARC fail, one from a stranger, one with no authentication results, a
+forged `update` and a forged `resolve`, all with marked text, and between
+them real `publish`, `update` and `resolve` replies with a marked private
+second line. The ids Molted made up (message ids, Message-ID headers, send
+request ids, the mailbox address) are looked for as well.
+
+What the owner publishes is public by design, so those texts carry a
+different marker and the guard asserts the opposite about them: each appears
+exactly once in the page, escaped, and once in the JSON, and never as live
+markup or as a link. That is also what proves the page shows posts at all.
+
 The four facts about it:
 
 1. **How it was driven to fail.** Twice. First, before the allowlist existed,
@@ -485,10 +725,29 @@ The four facts about it:
    echoed the path, a response header carrying `alertTo` (each failed all 20
    state tests), and a 500 that echoed the error (failed its own test). A
    first test proves the plants are real: the private report and the config
-   do contain the needles.
+   do contain the needles. For posts, again by breaking one thing at a time
+   after the code was done: the monitor's incident ref used as the public id
+   (23 of the guard's 24 tests failed: all 20 state tests, both reply tests
+   and the test of the plants), internal check ids listed as a post's components
+   (all 22), the internal check name used in the default words (all 22),
+   post text written to the page unescaped (all 22), the whole reply body
+   taken as the text instead of its first line (both reply tests, on the
+   private second line), and the stricter trust rule switched off, or
+   loosened to "anything but a fail", or made to let missing authentication
+   results through (both reply tests each time, on the forged text). Before
+   the code existed the guard could only fail on a missing module, which
+   proves nothing, so these breaks are the evidence.
 2. **What has no branch.** The guard only knows the strings it plants. It
    does not read logs or stderr. It cannot see what the owner writes into
-   their own public fields: a secret typed into `title` is published. It
+   their own public fields: a secret typed into `title` is published. The
+   same holds for a post: whatever the owner writes after `publish` on that
+   line is public, including a first line that only happens to start with
+   "update" or "resolve" while a post is open. The confirmation quotes it,
+   and nothing can take it back. A numeric database id would not be caught
+   by a marker, since it has none. The exact key list of an incident and of
+   an update in `test/public.test.ts` is what stops a new field. Posts made
+   from the command line are planted in the store directly, so the guard
+   does not run the `incident` command itself. It
    says nothing about what can be inferred: with `liveStates` on, the state
    and the history strip show a failure before the owner says a word, and
    the number of components is visible. It does not start a listener on a
@@ -499,12 +758,22 @@ The four facts about it:
    (up, slow, down, stale, never checked) times four switch settings
    (`liveStates` and `attribution` on and off): all 20. Around it the world
    is fixed: a second public component that is always operational, a hidden
-   check that is always down, one outbox row, one mute. Combinations of
-   several components in different states are not enumerated, and
-   `description`, `url` and `accent` are always set.
+   check that is always down, one outbox row, one mute, one open post and
+   one resolved post on the first component. Combinations of several
+   components in different states are not enumerated, and `description`,
+   `url` and `accent` are always set. The reply part runs four stages
+   (before any post, published, updated, resolved) with `liveStates` on and
+   off, on one down incident. A page with no posts at all is no longer one
+   of the 20 states. It is covered by the first stage of the reply part
+   and by `test/public.test.ts`. Posts for several components, posts for a
+   check that later left the page, and a slow incident are tested for
+   behaviour in `test/public-posts.test.ts` and `test/posts.test.ts`, not
+   for leaks.
 4. **What invalidates it.** Anything new that the pinger stores or reads and
-   the guard does not plant: owner-written incident text and subscriber
-   addresses in the next slices are the first two. A new field in the public
+   the guard does not plant: subscriber addresses in the next slice are the
+   first. A new column on a post or an update that `toPublicIncident` starts
+   to copy. A change to what Molted reports in `emailAuth`, which the
+   stricter trust rule reads and the fake only imitates. A new field in the public
    model, a new route or a new response header on the public listener. A
    second test pins the exact key list of the model, so a new field fails
    until someone adds it there on purpose. The guard calls
@@ -545,5 +814,5 @@ The four facts about it:
 
 Tracked as issues: UI config editor, npm package, published Docker image, more
 check types (TCP, DNS, TLS expiry, JSON assertions), several recipients, SSE
-instead of polling for replies. Of the public status page, published
-incidents, subscribers, 90 days of history and a logo are later slices.
+instead of polling for replies. Of the public status page, subscribers,
+90 days of history and a logo are later slices.

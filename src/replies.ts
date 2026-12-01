@@ -4,13 +4,56 @@ import type { Config } from './config.ts';
 import { log } from './log.ts';
 import { MoltedError, type EnvelopedMessage, type MoltedClient } from './molted.ts';
 import type { Notifier } from './notifier.ts';
+import { MAX_POST_TEXT, cleanText, publishPost, updatePost, type PostResult } from './posts.ts';
 import type { Incident, Store } from './store.ts';
 
-export type Command =
+export type BasicCommand =
   | { kind: 'ack' }
   | { kind: 'mute'; ms: number; label: string }
   | { kind: 'unmute' }
   | { kind: 'status' };
+
+/** The three commands that write to the public status page. `text` is already cleaned and capped. */
+export type PublishingCommand =
+  | { kind: 'publish'; text: string | null; truncated: boolean }
+  | { kind: 'update'; status: 'identified' | 'monitoring' | 'investigating'; text: string | null; truncated: boolean }
+  | { kind: 'resolve'; text: string | null; truncated: boolean };
+
+export type Command = BasicCommand | PublishingCommand;
+
+export function isPublishing(cmd: Command): cmd is PublishingCommand {
+  return cmd.kind === 'publish' || cmd.kind === 'update' || cmd.kind === 'resolve';
+}
+
+// A lone carriage return, a form feed or a Unicode line separator ends a line as well. Only the
+// publishing commands care: their text is the rest of the command's own line and nothing after it.
+const LINE_END = /[\r\v\f\u0085\u2028\u2029]/;
+
+/**
+ * `publish`, `update` or `resolve`, alone or followed by white space and text. The word has to
+ * stand by itself, so `published` or `update:` is not a command. The text is data: it is
+ * cleaned, capped and stored, and nothing in it is ever read as a command, a link or markup.
+ */
+function parsePublishing(first: string): PublishingCommand | null {
+  // Bounded before anything else looks at it: a reply can be very long, and at most 500 characters are kept.
+  const line = first.slice(0, 4000).split(LINE_END)[0]!.trim();
+  const m = /^(publish|update|resolve)(?:[.!]|\s+(.*))?$/i.exec(line);
+  if (!m) return null;
+  const word = m[1]!.toLowerCase() as 'publish' | 'update' | 'resolve';
+  let rest = m[2] ?? '';
+  let status: 'identified' | 'monitoring' | 'investigating' = 'identified';
+  if (word === 'update') {
+    const s = /^(monitoring|investigating)(?:[.!]|\s+(.*))?$/i.exec(rest);
+    if (s) {
+      status = s[1]!.toLowerCase() as 'monitoring' | 'investigating';
+      rest = s[2] ?? '';
+    }
+  }
+  const { text, truncated } = cleanText(rest, MAX_POST_TEXT);
+  const given = text === '' ? null : text;
+  if (word === 'update') return { kind: 'update', status, text: given, truncated };
+  return { kind: word, text: given, truncated };
+}
 
 const UNIT_MS = { m: 60_000, h: 3_600_000, d: 86_400_000 } as const;
 const MAX_MUTE_MS = 30 * UNIT_MS.d;
@@ -20,7 +63,10 @@ const DAY = 86_400_000;
 export function parseCommand(text: string | null | undefined): Command | null {
   if (typeof text !== 'string') return null;
   const first = text.split(/\r?\n/).map((l) => l.trim()).find((l) => l.length > 0);
-  if (!first || first.length > 40) return null;
+  if (!first) return null;
+  const publishing = parsePublishing(first);
+  if (publishing) return publishing;
+  if (first.length > 40) return null;
   const line = first.toLowerCase().replace(/[.!]$/, '');
   if (line === 'ack') return { kind: 'ack' };
   if (line === 'unmute') return { kind: 'unmute' };
@@ -95,7 +141,84 @@ export class ReplyPoller {
     return `Current state of every check.\n${lines.join('\n')}`;
   }
 
-  private apply(incident: Incident, messageId: string, cmd: Command): void {
+  /**
+   * The extra condition for `publish`, `update` and `resolve`, on top of `refusal`. Those three
+   * write to a page anyone can read, so "not known to be forged" is not enough: Molted has to
+   * say that the receiving mail provider verified the sender's domain, a DMARC `pass` in so
+   * many words. No authentication results, a result without a DMARC verdict, `none`, an error
+   * and `fail` are all refusals. Molted reports `pass` only for the provider's own verdict. A
+   * pass that a message claims about itself in a header is reported as `none`.
+   */
+  private publishRefusal(m: EnvelopedMessage): string | null {
+    const auth = m.agentGuidance?.emailAuth;
+    if (!auth || typeof auth !== 'object') return 'publishing needs a DMARC pass and Molted reported no authentication results';
+    if (auth.dmarc !== 'pass') return 'publishing needs a DMARC pass';
+    return null;
+  }
+
+  /** The confirmation of a post or an update: where it went and exactly what it says. */
+  private posted(done: Extract<PostResult, { ok: true }>, cmd: PublishingCommand): string {
+    const { post, update } = done;
+    const head = cmd.kind === 'publish' ? 'Posted to the public status page.'
+      : cmd.kind === 'resolve' ? 'Posted to the public status page. The post is closed.'
+      : 'Added to the post on the public status page.';
+    const lines = [
+      `  Title    ${post.title}`,
+      `  Affects  ${post.components.map((c) => c.name).join(', ')}`,
+      `  Status   ${update.status}`,
+      `  Text     ${update.text}`,
+    ];
+    const tail = cmd.kind === 'resolve'
+      ? `Post ${post.publicId}. It stays under past incidents on the page for 14 days.`
+      : `Post ${post.publicId}. Reply update and your text to add to it, or resolve to close it.`;
+    return [head, lines.join('\n'), cmd.truncated ? `Your text was cut to ${MAX_POST_TEXT} characters.` : '', tail].filter(Boolean).join('\n\n');
+  }
+
+  /**
+   * `publish`, `update` or `resolve` from the owner. Every outcome is answered in the thread
+   * with a plain sentence, so the owner never has to guess whether the page changed.
+   */
+  private applyPublishing(incident: Incident, messageId: string, cmd: PublishingCommand): void {
+    // The second lock against posting twice. The first is the list of processed message ids.
+    if (this.store.hasUpdateFromMessage(messageId)) {
+      log('reply_ignored', { incident: incident.ref, why: 'already posted' });
+      return;
+    }
+    const check = this.config.checks.find((c) => c.id === incident.checkId);
+    const now = this.now();
+    const nothing = (why: string) => {
+      this.notifier.reply(incident, messageId, `Nothing was posted. ${why}`);
+      log('publish_refused', { command: cmd.kind, check: incident.checkId, incident: incident.ref, why });
+    };
+    if (!this.config.public) return nothing('This pinger has no public status page. Add a public section to pinger.config.json first.');
+    if (!check || !check.public) {
+      return nothing(`${check?.name ?? 'This check'} is not on the public status page. Give the check a public block in pinger.config.json first.`);
+    }
+
+    let done: PostResult;
+    if (cmd.kind === 'publish') {
+      done = publishPost(this.store, this.config, { checkIds: [check.id], text: cmd.text, now, source: 'reply', incident, messageId });
+      if (!done.ok && done.error === 'already_open') {
+        this.notifier.reply(incident, messageId, `Nothing new was posted. This incident already has an open post${done.post ? `, ${done.post.title} (${done.post.publicId})` : ''}. Reply update and your text to add to it, or resolve to close it.`);
+        log('publish_refused', { command: cmd.kind, check: incident.checkId, incident: incident.ref, why: 'already open' });
+        return;
+      }
+    } else {
+      const open = this.store.openPostForIncident(incident.id);
+      if (!open) return nothing('This incident has no open post on the public status page. Reply publish first.');
+      if (cmd.kind === 'update' && cmd.text === null) return nothing('An update needs text. Reply update and say what changed.');
+      done = updatePost(this.store, { publicId: open.publicId, status: cmd.kind === 'resolve' ? 'resolved' : cmd.status, text: cmd.text, now, source: 'reply', messageId });
+    }
+    if (!done.ok) {
+      if (done.error === 'duplicate_message') return;
+      return nothing(done.message);
+    }
+    this.notifier.reply(incident, messageId, this.posted(done, cmd));
+    // The public id and the status are public. The text is the owner's and stays out of the log.
+    log('published', { command: cmd.kind, check: incident.checkId, incident: incident.ref, post: done.post.publicId, status: done.update.status });
+  }
+
+  private apply(incident: Incident, messageId: string, cmd: BasicCommand): void {
     const check = this.config.checks.find((c) => c.id === incident.checkId);
     const name = check?.name ?? incident.checkId;
     const now = this.now();
@@ -118,7 +241,13 @@ export class ReplyPoller {
   async poll(): Promise<number> {
     const now = this.now();
     let applied = 0;
-    for (const incident of this.store.incidentsWithThreads(now - DAY)) {
+    // A post can outlive its incident. While it is open, the incident's thread is still read,
+    // for the publishing commands only: the other commands keep their 24 hour window.
+    const recent = this.store.incidentsWithThreads(now - DAY);
+    const recentIds = new Set(recent.map((i) => i.id));
+    const lateOnly = this.store.incidentsWithOpenPosts().filter((i) => !recentIds.has(i.id));
+    for (const incident of [...recent, ...lateOnly]) {
+      const publishingOnly = !recentIds.has(incident.id);
       let messages: EnvelopedMessage[];
       try {
         messages = (await this.molted.getThread(incident.threadId!)).envelopedMessages;
@@ -141,6 +270,21 @@ export class ReplyPoller {
         const cmd = parseCommand(m.untrustedContent?.bodyText);
         if (!cmd) {
           log('reply_ignored', { incident: incident.ref, why: 'not a command' });
+          continue;
+        }
+        if (isPublishing(cmd)) {
+          const untrusted = this.publishRefusal(m);
+          if (untrusted) {
+            // No post, no answer and nothing public. The log is the only trace.
+            log('reply_ignored', { incident: incident.ref, why: untrusted, command: cmd.kind });
+            continue;
+          }
+          this.applyPublishing(incident, id, cmd);
+          applied++;
+          continue;
+        }
+        if (publishingOnly) {
+          log('reply_ignored', { incident: incident.ref, why: 'the incident closed more than a day ago' });
           continue;
         }
         this.apply(incident, id, cmd);

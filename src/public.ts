@@ -8,7 +8,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Config } from './config.ts';
 import { CSS, EXT, LOGO, MOLTED_URL, REPO_URL, STARTED_KEY, esc, freshness, type RunningServer } from './server.ts';
-import type { Store } from './store.ts';
+import type { PublicPost, Store } from './store.ts';
 
 export type ComponentState = 'operational' | 'degraded' | 'outage' | 'unknown';
 export type OverallState = 'operational' | 'degraded' | 'partial_outage' | 'major_outage' | 'unknown';
@@ -23,11 +23,33 @@ export interface PublicComponent {
   history: HistoryMark[];
 }
 
-/** An incident the owner published. The publishing slice fills these in. */
+export type IncidentImpact = 'outage' | 'degraded';
+export type UpdateStatus = 'investigating' | 'identified' | 'monitoring' | 'resolved';
+
+/** One update of a published incident. The text is the owner's own words, shown escaped and never interpreted. */
+export interface PublicIncidentUpdate {
+  /** Random and stable. */
+  id: string;
+  status: UpdateStatus;
+  text: string;
+  at: string;
+}
+
+/**
+ * An incident the owner published. Nothing in it comes from the monitor's own incident: the
+ * id is random, the title and the text are the owner's, and the components are public names.
+ */
 export interface PublicIncident {
+  id: string;
   title: string;
+  impact: IncidentImpact;
+  /** Public names of the affected components, as they were when the post was made. */
+  components: string[];
   startedAt: string;
+  /** null while the post is open. */
   resolvedAt: string | null;
+  /** Newest first. */
+  updates: PublicIncidentUpdate[];
 }
 
 export interface PublicStatus {
@@ -89,6 +111,42 @@ export function overallOf(states: readonly ComponentState[]): { state: OverallSt
   return say('operational');
 }
 
+/** How long a resolved post stays on the page, and how many of them at most. */
+export const PAST_INCIDENT_DAYS = 14;
+const PAST_INCIDENT_LIMIT = 50;
+const IMPACTS = new Set<string>(['outage', 'degraded']);
+const UPDATE_STATUSES = new Set<string>(['investigating', 'identified', 'monitoring', 'resolved']);
+
+// What is known to be wrong comes before what is not known, as in the overall line.
+const SEVERITY: Record<ComponentState, number> = { operational: 0, unknown: 1, degraded: 2, outage: 3 };
+
+/** The worse of what the monitor sees and what an open post declares. */
+export function worseState(a: ComponentState, b: ComponentState): ComponentState {
+  return SEVERITY[b] > SEVERITY[a] ? b : a;
+}
+
+/**
+ * A stored post as the public sees it, written field by field. The link to the monitor
+ * incident, the internal check ids, where the post came from and the reply message behind
+ * it stay in the store.
+ */
+function toPublicIncident(post: PublicPost): PublicIncident {
+  const updates: PublicIncidentUpdate[] = [];
+  for (let i = post.updates.length - 1; i >= 0; i--) {
+    const u = post.updates[i]!;
+    updates.push({ id: u.id, status: UPDATE_STATUSES.has(u.status) ? u.status : 'investigating', text: u.text, at: new Date(u.at).toISOString() });
+  }
+  return {
+    id: post.publicId,
+    title: post.title,
+    impact: IMPACTS.has(post.impact) ? post.impact : 'degraded',
+    components: post.components.map((c) => c.name),
+    startedAt: new Date(post.createdAt).toISOString(),
+    resolvedAt: post.resolvedAt === null ? null : new Date(post.resolvedAt).toISOString(),
+    updates,
+  };
+}
+
 const LIVE_STATE = { up: 'operational', slow: 'degraded', down: 'outage' } as const;
 const MARK = { ok: 'operational', slow: 'degraded', fail: 'outage' } as const;
 const HISTORY_LENGTH = 40;
@@ -102,7 +160,12 @@ export function buildPublicStatus(opts: { config: Config; store: Store; now: num
   const { config, store, now } = opts;
   const pub = config.public;
   if (!pub) throw new Error('no public section');
-  const published = opts.published ?? [];
+  // The owner's posts. Open ones set component states. Open ones and recently resolved ones are listed.
+  const posts = store.postsForPage(now - PAST_INCIDENT_DAYS * 86_400_000, PAST_INCIDENT_LIMIT);
+  const published: PublishedIncident[] = [
+    ...(opts.published ?? []),
+    ...posts.open.map((p) => ({ checkIds: p.components.map((c) => c.checkId), impact: p.impact, resolved: false })),
+  ];
   const startedAt = store.getMeta<number>(STARTED_KEY);
 
   const groups: PublicStatus['groups'] = [];
@@ -123,6 +186,8 @@ export function buildPublicStatus(opts: { config: Config; store: Store; now: num
       state = publishedState(check.id, published);
       history = [];
     }
+    // With live states, an open post can only make a component look worse, never better.
+    if (pub.liveStates) state = worseState(state, publishedState(check.id, published));
     const component: PublicComponent = { name: check.public.name, state, history };
     const groupName = check.public.group;
     const group = groups.find((g) => g.name === groupName);
@@ -135,8 +200,9 @@ export function buildPublicStatus(opts: { config: Config; store: Store; now: num
     page: { title: pub.title, description: pub.description, url: pub.url, accent: pub.accent, attribution: pub.attribution },
     overall: overallOf(groups.flatMap((g) => g.components.map((c) => c.state))),
     groups,
-    // Nothing is published in this slice. The monitor's own incidents are private and never go here.
-    incidents: [],
+    // Only what the owner published: open posts first, then the ones resolved in the last 14 days.
+    // The monitor's own incidents are private and never go here.
+    incidents: [...posts.open, ...posts.resolved].map(toPublicIncident),
   };
 }
 
@@ -149,11 +215,17 @@ const PUBLIC_CSS = `
 .strip .degraded { background: var(--slow); } .strip .outage { background: var(--down); }
 .card .row > .name { min-width: 0; overflow-wrap: anywhere; }
 footer.plain { display: block; }
+.post .title { font-weight: 600; overflow-wrap: anywhere; }
+.post .affects { margin-top: 2px; overflow-wrap: anywhere; }
+.post .update { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line, #e5e5e5); }
+.post .update p { margin: 4px 0 0; overflow-wrap: anywhere; }
+.post .tag { text-transform: uppercase; letter-spacing: 0.04em; font-size: 12px; }
 @media (max-width: 480px) { main { padding: 20px 16px 40px; } .hero { padding: 48px 0 32px; } }
 `;
 
 const STATE_LABEL: Record<ComponentState, string> = { operational: 'Operational', degraded: 'Degraded', outage: 'Outage', unknown: 'Unknown' };
 const STATES = new Set<string>(Object.keys(STATE_LABEL));
+const UPDATE_LABEL = new Map<string, string>([['investigating', 'Investigating'], ['identified', 'Identified'], ['monitoring', 'Monitoring'], ['resolved', 'Resolved']]);
 const SAFE_COLOUR = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
 
 /** The product link, only when it is a plain http or https address. The config already checks this. The renderer checks again. */
@@ -181,9 +253,25 @@ export function renderPublicPage(s: PublicStatus): string {
       <div class="row"><span class="name">${esc(c.name)}</span><span class="state mono ${state}">${STATE_LABEL[state]}</span></div>${strip}
     </div>`;
   }).join('')}`).join('');
-  const incidents = s.incidents.length === 0
-    ? '<div class="card dim">No incidents reported.</div>'
-    : `<div class="card list">${s.incidents.map((i) => `<div class="row"><div class="name">${esc(i.title)}</div><div class="dim mono">${esc(i.startedAt.slice(0, 16).replace('T', ' '))} UTC${i.resolvedAt ? ', resolved' : ''}</div></div>`).join('')}</div>`;
+  // A post is text and nothing else: every value is escaped, nothing becomes a link, and a
+  // status or impact outside the fixed words falls back to a fixed word.
+  const when = (iso: unknown) => `${esc(String(iso ?? '').slice(0, 16).replace('T', ' '))} UTC`;
+  const post = (i: PublicIncident) => {
+    const impact = i.impact === 'outage' ? 'outage' : 'degraded';
+    const updates = i.updates.map((u) => `
+      <div class="update"><div class="row"><span class="tag mono">${UPDATE_LABEL.get(u.status) ?? 'Update'}</span><span class="dim mono">${when(u.at)}</span></div><p>${esc(u.text)}</p></div>`).join('');
+    return `
+    <div class="card post">
+      <div class="row"><span class="title">${esc(i.title)}</span><span class="state mono ${i.resolvedAt ? 'operational' : impact}">${i.resolvedAt ? 'Resolved' : STATE_LABEL[impact]}</span></div>
+      ${i.components.length > 0 ? `<div class="dim affects">Affects ${esc(i.components.join(', '))}</div>` : ''}${updates}
+    </div>`;
+  };
+  const open = s.incidents.filter((i) => !i.resolvedAt);
+  const past = s.incidents.filter((i) => i.resolvedAt);
+  const current = open.length === 0 ? '' : `
+<h2>Current incidents</h2>${open.map(post).join('')}`;
+  const incidents = past.length > 0 ? past.map(post).join('')
+    : `<div class="card dim">${open.length === 0 ? 'No incidents reported.' : `No resolved incidents in the last ${PAST_INCIDENT_DAYS} days.`}</div>`;
   const footer = s.page.attribution
     ? `<footer>${LOGO}<div>Open source status page by <a href="${MOLTED_URL}" ${EXT}>molted.email</a>. <a href="${REPO_URL}" ${EXT}>Source on GitHub</a>. This page refreshes every minute.</div></footer>`
     : '<footer class="plain">This page refreshes every minute.</footer>';
@@ -192,7 +280,7 @@ export function renderPublicPage(s: PublicStatus): string {
 <meta http-equiv="refresh" content="60"><meta name="robots" content="index, follow"><meta name="referrer" content="no-referrer"><title>${esc(s.overall.text)} · ${esc(s.page.title)}</title><style>${CSS}${PUBLIC_CSS}${accent ? `:root { --accent: ${accent}; }` : ''}</style></head>
 <body${accent ? ' class="accented"' : ''}><main>
 <nav class="top"><span class="brand"><i class="dot"></i><span>${esc(s.page.title)}</span></span>${link ? `<a class="oss" href="${esc(link.href)}" ${EXT}>${esc(link.host)}</a>` : ''}</nav>
-<section class="hero"><p class="eyebrow mono">Status at ${esc(s.generatedAt.slice(0, 19).replace('T', ' '))} UTC</p><h1 class="display">${esc(s.overall.text)}.</h1>${s.page.description ? `<p class="sub">${esc(s.page.description)}</p>` : ''}</section>${groups}
+<section class="hero"><p class="eyebrow mono">Status at ${esc(s.generatedAt.slice(0, 19).replace('T', ' '))} UTC</p><h1 class="display">${esc(s.overall.text)}.</h1>${s.page.description ? `<p class="sub">${esc(s.page.description)}</p>` : ''}</section>${current}${groups}
 <h2>Past incidents</h2>${incidents}
 ${footer}
 </main></body></html>`;

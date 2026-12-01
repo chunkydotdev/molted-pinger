@@ -255,7 +255,7 @@ test('a post made from the CLI while the daemon runs shows on its public page, a
     daemon.kill('SIGTERM');
     assert.equal(await exited, 0);
     const db = new DatabaseSync(join(dataDir, 'pinger.db'));
-    assert.deepEqual(db.prepare('PRAGMA integrity_check').all(), [{ integrity_check: 'ok' }]);
+    assert.deepEqual((db.prepare('PRAGMA integrity_check').all() as Array<{ integrity_check: string }>).map((r) => r.integrity_check), ['ok']);
     assert.equal((db.prepare('SELECT COUNT(*) AS n FROM public_posts').get() as { n: number }).n, 7);
     assert.equal((db.prepare('SELECT COUNT(*) AS n FROM public_post_updates').get() as { n: number }).n, 1 + 6 + 6 + 1);
     assert.equal((db.prepare('SELECT COUNT(DISTINCT update_id) AS n FROM public_post_updates').get() as { n: number }).n, 14);
