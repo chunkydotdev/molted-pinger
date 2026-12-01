@@ -11,12 +11,18 @@ import { join } from 'node:path';
 import { parseConfig, type Config } from '../src/config.ts';
 import { buildPublicStatus, startPublicServer, type ComponentState } from '../src/public.ts';
 import { buildStatus } from '../src/server.ts';
-import { Store } from '../src/store.ts';
+import { DAY_MS, Store, dayStartMs, utcDay } from '../src/store.ts';
 import { tmpDir } from './helpers.ts';
 
 const T0 = Date.UTC(2026, 10, 27, 12, 0, 0);
 const ENV = { ZQ_PATH: 'zq-sek-path-51d0', ZQ_QUERY: 'zq-sek-query-88e2', ZQ_HEADER: 'zq-sek-header-07af', ZQ_BODY: 'zq-sek-body-c41b' };
 const PRIVATE_LATENCY = 48_211;
+// Daily history. The store keeps a median response time and the first and last result time
+// of every day, for every check. None of it is public, and a hidden check's days least of all.
+const DAY_MEDIAN = 73_519;
+const HIDDEN_DAY_FAILS = 61_437;
+const ago = (n: number) => utcDay(T0 - n * DAY_MS);
+const DAY_FIRST_AT = dayStartMs(ago(10)) + 83_519;
 
 const NEEDLES: Record<string, string> = {
   'the resolved path secret': ENV.ZQ_PATH,
@@ -48,6 +54,9 @@ const NEEDLES: Record<string, string> = {
   'the Molted readiness message': 'ZQ workspace is on trial',
   'a processed message id': 'zq-message-id',
   'a response time': String(PRIVATE_LATENCY),
+  'the median response time of a day': String(DAY_MEDIAN),
+  'the failure count of a day of a check that is not public': String(HIDDEN_DAY_FAILS),
+  'the time of the first result of a day': String(DAY_FIRST_AT),
 };
 
 type Scenario = 'up' | 'slow' | 'down' | 'stale' | 'never';
@@ -106,8 +115,24 @@ function plant(scenario: Scenario, pub: Record<string, unknown>): { config: Conf
   store.setMeta('molted_ready', { ready: false, why: 'ZQ workspace is on trial', at: T0 });
   store.markProcessed('zq-message-id', T0);
 
+  // Daily history, the way a real install comes to hold it. Yesterday's raw results are
+  // rolled up by the store itself, with the marked response time as their median.
+  for (const id of [search, hidden]) {
+    for (let hour = 0; hour < 24; hour++) store.addResult(id, dayStartMs(ago(1)) + hour * 3_600_000 + 1_000, { result: id === hidden ? 'fail' : 'ok', latencyMs: DAY_MEDIAN, reason, status: 200 });
+  }
+  assert.equal(store.rollupClosedDays(T0), 2);
+
   // Incident refs are random hex. Give them a marker, so the guard can look for them by name.
   const db = new DatabaseSync(dbPath);
+  // Older days exist only as rollup rows, their raw results long pruned. Three weeks of them
+  // for every check, the hidden one included, each row carrying the marked numbers.
+  const addDay = db.prepare('INSERT INTO daily_rollups(check_id, day, results, fails, slow, median_ms, first_at, last_at, hours) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+  for (let n = 30; n >= 10; n--) {
+    const first = dayStartMs(ago(n)) + 83_519;
+    addDay.run(ledger, ago(n), 1440, n === 20 ? 3 : 0, n === 15 ? 2 : 0, DAY_MEDIAN, first, first + 86_000_000, 24);
+    addDay.run(search, ago(n), 1440, 0, 0, DAY_MEDIAN, first, first + 86_000_000, n === 12 ? 9 : 24);
+    addDay.run(hidden, ago(n), HIDDEN_DAY_FAILS, HIDDEN_DAY_FAILS, 0, DAY_MEDIAN, first, first + 86_000_000, 24);
+  }
   const setRef = db.prepare('UPDATE incidents SET ref = ?, subject = ? WHERE id = ?');
   setRef.run('zqr3f1', '[down] ZQ ledger primary #zqr3f1', open.id);
   setRef.run('zqr3f2', '[slow] ZQ ledger primary #zqr3f2', closed.id);
@@ -145,6 +170,13 @@ test('the plants are real: the private report and the config carry every kind of
       assert.ok(held.includes(NEEDLES[what]!), `the config or the outbox should hold ${what}`);
     }
     assert.ok(w.store.isProcessed('zq-message-id'));
+    // The daily history really holds the marked numbers, for the public checks and the hidden one.
+    const days = (id: string) => JSON.stringify(w.store.dailyRollups(id, ago(89), ago(0)));
+    assert.ok(days('zq-int-ledger').includes(NEEDLES['the median response time of a day']!), 'a public check has a median response time per day');
+    assert.ok(days('zq-int-ledger').includes(NEEDLES['the time of the first result of a day']!), 'a day holds the time of its first result');
+    assert.ok(days('zq-int-search').includes(`"day":"${ago(1)}"`) && days('zq-int-search').includes(String(DAY_MEDIAN)), 'the store rolled up yesterday itself, median included');
+    assert.ok(days('zq-hidden-admin').includes(NEEDLES['the failure count of a day of a check that is not public']!), 'the hidden check has days too');
+    assert.equal(w.store.dailyRollups('zq-hidden-admin', ago(89), ago(0)).length, 22);
   } finally { w.cleanup(); }
 });
 
@@ -167,6 +199,20 @@ for (const scenario of ['up', 'slow', 'down', 'stale', 'never'] as Scenario[]) {
         // Not vacuous: the page is really showing the planted checks in the planted state.
         const payments = model.groups.flatMap((g) => g.components).find((c) => c.name === 'Payments');
         assert.equal(payments?.state, flags.liveStates === false ? 'operational' : EXPECTED[scenario]);
+        // Not vacuous for the daily history either: with live states on, the planted days are on the page.
+        const components = model.groups.flatMap((g) => g.components);
+        assert.equal(components.length, 2, 'the hidden check has days in the store and is still not a component');
+        if (flags.liveStates === false) {
+          assert.deepEqual(components.map((c) => [c.history.length, c.uptime]), [[0, null], [0, null]]);
+        } else {
+          assert.equal(payments!.history.length, 90);
+          assert.equal(payments!.history.filter((d) => d.state !== 'no_data').length, scenario === 'never' ? 21 : 22, 'three weeks of planted days, and today when it has results');
+          assert.equal(payments!.history.find((d) => d.day === ago(20))!.failures, 3);
+          assert.ok(payments!.uptime && payments!.uptime.days >= 21);
+          const search = components.find((c) => c.name === 'Search')!;
+          assert.equal(search.history.find((d) => d.day === ago(1))!.state, 'operational');
+          assert.equal(search.history.find((d) => d.day === ago(12))!.partial, true);
+        }
 
         const requests: Array<[string, string, RequestInit]> = [
           ['the public page', '/', {}],
@@ -184,6 +230,7 @@ for (const scenario of ['up', 'slow', 'down', 'stale', 'never'] as Scenario[]) {
         const html = await (await fetch(`${server.url}/`)).text();
         assert.match(html, /Payments/, 'the page shows the public name');
         assert.match(html, /Search/);
+        if (flags.liveStates !== false) assert.match(html, new RegExp(`title="${ago(20)}, 99\\.79% up, 3 failures"`), 'the page shows the planted day in words');
       } finally {
         await server.close();
         w.cleanup();

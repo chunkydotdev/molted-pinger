@@ -4,7 +4,7 @@ import { BindRefusedError, assertBindAllowed, startServer, type StatusReport } f
 
 const status = (name = 'API health'): StatusReport => ({
   generatedAt: '2026-11-27T12:00:00.000Z',
-  checks: [{ id: 'api', name, url: 'https://api.example.com/health', status: 'down', lastResult: 'fail', lastLatencyMs: 55, lastReason: 'status 500', lastCheckedAt: '2026-11-27T11:59:00.000Z', mutedUntil: null, history: ['ok', 'fail', 'fail'], stale: false, staleMinutes: null, uptime: { day: null, week: null } }],
+  checks: [{ id: 'api', name, url: 'https://api.example.com/health', status: 'down', lastResult: 'fail', lastLatencyMs: 55, lastReason: 'status 500', lastCheckedAt: '2026-11-27T11:59:00.000Z', mutedUntil: null, history: ['ok', 'fail', 'fail'], stale: false, staleMinutes: null, uptime: { day: null, week: null, month: null, quarter: null } }],
   recentIncidents: [],
   incidents: [{ ref: 'abc123', checkId: 'api', checkName: name, kind: 'down', openedAt: '2026-11-27T11:58:00.000Z', acknowledged: false }],
   alerting: { moltedReady: true, moltedWhy: null, outboxDepth: 0, lastError: null, lastSentAt: null, sentToday: 1, maxEmailsPerDay: 30, capReached: false },
