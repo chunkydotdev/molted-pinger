@@ -14,6 +14,19 @@ Last updated: 2026-11-28
   image was built once locally and its `--help`, `check`, bind refusal and
   SQLite access as the `node` user were run by hand.
 - **Deployed:** nowhere. No real user runs it.
+- **Public status page, first slice (2026-12-01, #14):** built. A `public`
+  config section, a public model built from an allowlist, a public listener
+  on its own port (`PINGER_PUBLIC_PORT`, default 8378), the page and its
+  JSON. Incident posts, publishing by reply, subscribers, 90 days of history
+  and a logo are NOT built (#15 to #18): the incident list on the page is
+  always empty. Tested against local servers only, 215 tests in all. The
+  leak guard (`test/public-leak.test.ts`) was seen to fail twice, and
+  `docs/design.md` says what it does not cover.
+- **Not verified for the public page:** nobody has run it behind a real
+  hostname or a Cloudflare Tunnel. The compose file was validated with
+  `docker compose config` and dummy values, the containers were not
+  started and the image was not rebuilt. The public listener was never
+  bound to a non-loopback address in a test.
 - **Verified against production Molted (2026-11-28):** `setup` end to end for
   a real address. Agent sign-up, key creation, the take-over email and click,
   Free activation with the stored key, and the test alert request (accepted by

@@ -3,7 +3,7 @@
 import http from 'node:http';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
-import type { Config } from './config.ts';
+import type { CheckConfig, Config } from './config.ts';
 import { alertingHealth, type AlertingHealth } from './notifier.ts';
 import type { Store } from './store.ts';
 
@@ -71,6 +71,17 @@ function passwordMatches(header: string | undefined, password: string): boolean 
   return timingSafeEqual(given, wanted);
 }
 
+/**
+ * Is a check's state still news? Fresh means a result inside a few intervals. A check that
+ * has none since the monitor started gets the same grace from the start. Both pages use
+ * this, so they can never disagree about what is known.
+ */
+export function freshness(c: Pick<CheckConfig, 'intervalSeconds' | 'timeoutMs'>, lastAt: number | null, startedAt: number | null, now: number): { stale: boolean; reference: number } {
+  const allowed = Math.max(3 * c.intervalSeconds * 1000, c.intervalSeconds * 1000 + c.timeoutMs + 30_000);
+  const reference = Math.max(lastAt ?? 0, startedAt ?? 0);
+  return { stale: reference > 0 && now - reference > allowed, reference };
+}
+
 /** Everything the page and the API show. Only safe fields of the config: id, name and the display url. */
 export function buildStatus(opts: { config: Config; store: Store; now: number }): StatusReport {
   const { config, store, now } = opts;
@@ -83,12 +94,8 @@ export function buildStatus(opts: { config: Config; store: Store; now: number })
       const s = store.getState(c.id);
       const recent = store.recentResults(c.id, 40);
       const last = recent[0] ?? null;
-      // Fresh means a result inside a few intervals. A check that has none since the monitor
-      // started gets the same grace from the start. A green state nobody has confirmed for
-      // that long must not look like a green state.
-      const allowed = Math.max(3 * c.intervalSeconds * 1000, c.intervalSeconds * 1000 + c.timeoutMs + 30_000);
-      const reference = Math.max(last?.at ?? 0, startedAt ?? 0);
-      const stale = reference > 0 && now - reference > allowed;
+      // A green state nobody has confirmed for that long must not look like a green state.
+      const { stale, reference } = freshness(c, last?.at ?? null, startedAt, now);
       const figure = (windowMs: number): UptimeFigure | null => {
         const r = store.resultStats(c.id, now - windowMs);
         if (r.total === 0 || r.oldestAt === null) return null;
@@ -118,7 +125,7 @@ export function buildStatus(opts: { config: Config; store: Store; now: number })
   };
 }
 
-function esc(s: unknown): string {
+export function esc(s: unknown): string {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 }
 
@@ -126,10 +133,11 @@ function esc(s: unknown): string {
 // face, and lilac only as light behind the one thing that matters (the headline).
 // Molted's own fonts (Gambetta, Switzer, JetBrains Mono) are named first and used
 // when the machine has them. Nothing is loaded from another host.
-const CSS = `
+export const CSS = `
 :root { color-scheme: light; --bg: #fff; --fg: #0a0a0a; --dim: #737373; --line: #e5e5e5; --muted: #f5f5f5; --ok: #1f8a4c; --slow: #b7791f; --down: #c8321f; }
 * { box-sizing: border-box; }
 html, body { margin: 0; }
+html { overflow-x: clip; }
 body { background: var(--bg); color: var(--fg); overflow-x: clip; font: 15px/1.55 "Switzer", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; }
 a { color: inherit; text-underline-offset: 3px; }
 main { max-width: 820px; margin: 0 auto; padding: 28px 20px 56px; }
@@ -167,11 +175,11 @@ footer a { color: var(--fg); }
 `;
 
 /** The Molted mark: a circle with the envelope cut out of it. */
-const LOGO = '<svg viewBox="0 0 512 512" role="img" aria-label="Molted"><circle cx="256" cy="256" r="256" fill="currentColor"/><path d="M106 156L256.5 356H106Z M406 156V356H256.5Z" fill="#fff"/></svg>';
-const MOLTED_URL = 'https://molted.email/?ref=molted-pinger';
-const REPO_URL = 'https://github.com/chunkydotdev/molted-pinger';
+export const LOGO = '<svg viewBox="0 0 512 512" role="img" aria-label="Molted"><circle cx="256" cy="256" r="256" fill="currentColor"/><path d="M106 156L256.5 356H106Z M406 156V356H256.5Z" fill="#fff"/></svg>';
+export const MOLTED_URL = 'https://molted.email/?ref=molted-pinger';
+export const REPO_URL = 'https://github.com/chunkydotdev/molted-pinger';
 // No referrer: the address of somebody's status page is not ours to hand to another site.
-const EXT = 'target="_blank" rel="noreferrer noopener"';
+export const EXT = 'target="_blank" rel="noreferrer noopener"';
 
 /** A length of time in words: "4 minutes", "1 hour 30 minutes", "2 days 3 hours". */
 export function span(minutes: number): string {

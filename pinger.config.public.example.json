@@ -1,0 +1,32 @@
+{
+  "alertTo": "you@your-real-address.example",
+  "public": {
+    "title": "Acme status",
+    "description": "Live state of the Acme website and API.",
+    "url": "https://example.com/",
+    "liveStates": true,
+    "attribution": true,
+    "accent": "#7c3aed"
+  },
+  "checks": [
+    {
+      "id": "website",
+      "name": "Website",
+      "url": "https://example.com/",
+      "public": { "name": "Website" }
+    },
+    {
+      "id": "api-health",
+      "name": "API health",
+      "url": "https://api.example.com/health",
+      "headers": { "Authorization": "Bearer ${env:API_HEALTH_TOKEN}" },
+      "expect": { "status": [200], "bodyIncludes": "ok" },
+      "public": { "name": "API", "group": "Platform" }
+    },
+    {
+      "id": "internal-queue",
+      "name": "Queue depth (internal, not on the public page)",
+      "url": "https://api.example.com/internal/queue"
+    }
+  ]
+}

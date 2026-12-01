@@ -22,6 +22,8 @@ Your coding agent can set it up for you. You click one link in an email.
 - A status page and a JSON API on your own machine, with uptime and typical
   response time per check, recent incidents, and a warning when a check has
   stopped producing results.
+- Optional, and in progress: a public status page for your product, on its
+  own port, showing only the checks you mark as public.
 - One Node process and one SQLite file. No dependencies to install, no build.
 
 ## Quickstart with an agent (60 seconds of your time)
@@ -107,8 +109,18 @@ docker compose up -d
 | `recoverAfter` | 2 | Good answers in a row before it is up again |
 | `remindEveryMinutes` | 360 | Reminder interval while an incident is open. Minimum 15, 0 for off |
 
-The last seven can be set under `defaults` for every check, or on one check.
-An unknown field is an error.
+| `public.title` | required in `public` | The name of the public status page. One line, at most 80 characters |
+| `public.description` | none | One line under the headline, at most 300 characters |
+| `public.url` | none | Your product's site, `http` or `https`. Shown as a link |
+| `public.liveStates` | `true` | Show what the monitor sees. `false` shows every component as operational |
+| `public.attribution` | `true` | The footer line "Open source status page by molted.email". `false` removes it |
+| `public.accent` | none | A hex colour such as `#7c3aed`, used for a dot and a thin rule |
+| `checks[].public.name` | required in the block | The component's name on the public page. A check without a `public` block is never shown there |
+| `checks[].public.group` | none | A heading to list the component under |
+
+The seven from `intervalSeconds` to `remindEveryMinutes` can be set under
+`defaults` for every check, or on one check. An unknown field is an error.
+The `public` rows only matter for the public status page, see below.
 
 **Secrets.** Write `${env:NAME}` in `url`, a header value or `body`, and put
 `NAME=value` in `.env`. A missing variable is an error that names it. The
@@ -122,11 +134,61 @@ Environment variables:
 | `PINGER_PASSWORD` | none | Password for the status page. Required for any bind address other than loopback |
 | `PINGER_HOST` | `127.0.0.1` | Bind address |
 | `PINGER_PORT` | `8377` | Port |
+| `PINGER_PUBLIC_HOST` | `127.0.0.1` | Bind address of the public status page. Read only when the config has a `public` section |
+| `PINGER_PUBLIC_PORT` | `8378` | Port of the public status page. It must differ from `PINGER_PORT` |
 | `PINGER_CONFIG` | `./pinger.config.json` | Config file |
 | `PINGER_DATA_DIR` | `./data` | Database and Molted key |
 | `MOLTED_API_KEY` | none | Use an existing Molted workspace. `setup` then signs nothing up |
 | `MOLTED_USER_NAME` | part of the address before the `@` | Your full name, for the Molted account `setup` signs up. `--name` wins over it. Alerts are sent as `molted-pinger` either way |
 | `TUNNEL_TOKEN` | none | Only for the Docker tunnel profile |
+
+## Public status page (in progress)
+
+The page described so far is yours and sits behind a password. A second page
+can be shown to your users, for example on `status.example.com`. This is the
+first part of it. **Incident posts and email subscribers are not built yet.**
+Today the page shows your components and their state, and its incident list
+is always empty.
+
+Switch it on with a `public` section, and mark the checks that belong on it:
+
+```json
+{
+  "alertTo": "you@your-address.example",
+  "public": { "title": "Acme status", "url": "https://example.com/", "accent": "#7c3aed" },
+  "checks": [
+    { "id": "api-health", "name": "API health", "url": "https://api.example.com/health",
+      "public": { "name": "API", "group": "Platform" } },
+    { "id": "internal-queue", "name": "Queue depth", "url": "https://api.example.com/internal/queue" }
+  ]
+}
+```
+
+`pinger.config.public.example.json` is a full example. `npm start` then also
+serves `http://127.0.0.1:8378`.
+
+- **Only what you mark is shown.** A check without a `public` block never
+  appears. For the others the page shows the public name, the group, one of
+  operational, degraded, outage or unknown, and a strip of recent results.
+  Never a URL, an error, a response time, a header, your address or anything
+  about alerting. A test plants all of those and fails if one reaches the
+  page (`docs/design.md`, "The leak guard", says what it does not cover).
+- **The state is live.** A failing check shows as an outage on the public
+  page as soon as the monitor sees it, before you have said anything. Set
+  `public.liveStates` to `false` if you do not want that. Every component
+  then reads operational, and it stays that way until incident posts exist.
+- **Unknown means unknown.** A component with no fresh result is shown as
+  unknown, never as operational.
+- **No password.** The public page has none, on any address, because it has
+  nothing private to show. It is a separate listener with three routes: `/`,
+  `/api/status` and `/healthz`. The private page keeps its password rule.
+- **What you write is published.** `title`, `description`, `url` and the
+  public names are shown as written. `${env:NAME}` is not filled in there.
+- No script, nothing loaded from another host, and it may be indexed by
+  search engines.
+
+To put it on the internet with the Docker tunnel, point the hostname at
+`http://pinger:8378` (see below).
 
 ## Commands
 
@@ -231,6 +293,11 @@ in front of the hostname if you want a second one.
 3. Put the token in `.env` as `TUNNEL_TOKEN=...`.
 4. Run `docker compose --profile tunnel up -d`.
 
+For the public status page, add a second public hostname (for example
+`status.example.com`) with the service `http://pinger:8378`. That port has no
+password and shows only what the config marks as public. Port 8377 is the
+private page: never point a hostname you call public at it.
+
 Steps 1 and 2 happen in your Cloudflare account. Your agent can do them only
 if you gave it access to that account. Otherwise they are yours. The tunnel
 needs no host port, and plain `docker compose up -d` stays as it was.
@@ -240,8 +307,9 @@ needs no host port, and plain `docker compose up -d` stays as it was.
 
 - **Not a hosted service.** It runs where you run it. If that machine is
   down, nothing alerts you. Run it somewhere other than the thing it watches.
-- **Not an uptime SLA tool.** One location, one process, no public status
-  page, no history beyond a week of results. The uptime figures on the page
+- **Not an uptime SLA tool.** One location, one process, no history beyond a
+  week of results. The public status page has no incident posts and no
+  subscribers yet. The uptime figures on the page
   are what this one monitor saw, nothing more.
 - **Not a pager.** It sends email, to one address. No SMS, no on-call
   rotation, no escalation to a second person.
