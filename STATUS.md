@@ -57,6 +57,18 @@ Last updated: 2026-12-01
   new with this slice. Both load-bearing rules and the address leak guard were
   broken on purpose, 18 mutations in all, and each was seen to fail
   (`docs/design.md`, "Subscribers").
+- **Alert reserve from Molted's budget read (2026-12-01, #25):** built.
+  Before a batch of notices and before a confirmation the subscribe box
+  would cause, the pinger reads `GET /v1/agent/budget` (at most once a
+  minute, counting its own sends in between) and stops while fewer than 5
+  sends would be left for the hour, 10 for the day or 20 for the month
+  (`alertReserveHour`, `alertReserveDay`, `alertReserveMonth`). Alerts are
+  never held back. When the budget cannot be read, no subscriber mail goes
+  out, and the page and `doctor` say that in words that differ from every
+  other state. `doctor` has a `send_budget` step. Fourteen mutations were
+  each seen to fail (`docs/design.md`, "The reserve for the owner's
+  alerts"). **Tested against the in-repo fake only. The budget read has
+  never been called against production Molted.**
 - **NOT verified for subscribers. Nothing of it has run against production
   Molted.** Every test uses the in-repo fake. No list, template or journey
   was ever created in a real workspace. No confirmation email was ever
@@ -70,10 +82,12 @@ Last updated: 2026-12-01
   looked at in a browser. `PINGER_TRUST_PROXY` was never run behind a real
   proxy or tunnel. Do not switch subscribers on for a real page before the
   live run in #18.
-- **Known limits of subscribers:** in a Free workspace's first two weeks
-  the default notice budget is larger than what Molted allows in a day, so
-  the owner's own notices can hold back a later alert of the same day
-  (the README says to lower `noticesPerDay`). A visitor turned away by a
+- **Known limits of subscribers:** the reserve is a number, not a
+  forecast, and it sees sends by anything else in the workspace up to a
+  minute late. Whether `alertTo` is a verified team address, whose sends
+  Molted does not count toward the day or the month, is not checked, so the
+  daily and monthly reserve may hold notices back for nothing. A key that
+  may not read the budget gets no notices out at all. A visitor turned away by a
   limit is told to check their inbox and gets no email. An address whose
   confirmation email is lost stays pending at Molted for up to a week and
   cannot ask for a new one in that time. The second half of #22, a private

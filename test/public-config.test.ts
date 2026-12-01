@@ -16,7 +16,7 @@ test('without a public section the config has none, and no check is public', () 
 
 test('a public section gets the documented defaults', () => {
   const c = parseConfig(base({ title: 'Acme status' }), {});
-  assert.deepEqual(c.public, { title: 'Acme status', description: null, url: null, liveStates: true, attribution: true, accent: null, pageUrl: null, subscribers: { enabled: false, listName: 'Acme status updates', holdSeconds: 120, noticesPerHour: 20, noticesPerDay: 50, confirmationsPerHour: 5, confirmationsPerDay: 10 } });
+  assert.deepEqual(c.public, { title: 'Acme status', description: null, url: null, liveStates: true, attribution: true, accent: null, pageUrl: null, subscribers: { enabled: false, listName: 'Acme status updates', holdSeconds: 120, noticesPerHour: 20, noticesPerDay: 50, confirmationsPerHour: 5, confirmationsPerDay: 10, alertReserveHour: 5, alertReserveDay: 10, alertReserveMonth: 20 } });
   assert.deepEqual(c.checks[0]!.public, { name: 'API', group: null });
 });
 
@@ -28,7 +28,7 @@ test('every public field is read, and a check without the block stays private', 
     ),
     {},
   );
-  assert.deepEqual(c.public, { title: 'Acme status', description: 'How Acme is doing.', url: 'https://acme.example/', liveStates: false, attribution: false, accent: '#7c3aed', pageUrl: null, subscribers: { enabled: false, listName: 'Acme status updates', holdSeconds: 120, noticesPerHour: 20, noticesPerDay: 50, confirmationsPerHour: 5, confirmationsPerDay: 10 } });
+  assert.deepEqual(c.public, { title: 'Acme status', description: 'How Acme is doing.', url: 'https://acme.example/', liveStates: false, attribution: false, accent: '#7c3aed', pageUrl: null, subscribers: { enabled: false, listName: 'Acme status updates', holdSeconds: 120, noticesPerHour: 20, noticesPerDay: 50, confirmationsPerHour: 5, confirmationsPerDay: 10, alertReserveHour: 5, alertReserveDay: 10, alertReserveMonth: 20 } });
   assert.deepEqual(c.checks[0]!.public, { name: 'Payments', group: 'Core' });
   assert.equal(c.checks[1]!.public, null);
 });

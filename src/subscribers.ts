@@ -8,11 +8,16 @@
 //   1. The owner's alerts always come first. A stranger with the subscribe box can make
 //      Molted send at most `confirmationsPerHour` and `confirmationsPerDay` emails, notices
 //      have a budget of their own, and neither ever goes out while an alert is waiting.
+//      Neither goes out either while it would leave the workspace with less than the alert
+//      reserve of what Molted itself says may still be sent, or while Molted cannot say.
 //   2. A notice is never sent twice and a batch survives a restart. One job per subscriber
 //      and update, one send per job, and Molted refuses a second send with the same key.
 import { createHmac, createHash, randomBytes } from 'node:crypto';
 import type { Config, SubscribersConfig } from './config.ts';
-import { dayWindow, hourWindow, limitOf, moltedLimit, nextDay, nextHour, noteMoltedLimit } from './limits.ts';
+import {
+  BUDGET_SCOPES, budgetLeft, budgetNote, budgetReadDue, budgetUsable, dayWindow, hourWindow, limitOf, moltedLimit, nextDay, nextHour, nextMonth,
+  noteBudget, noteBudgetFailure, noteMoltedLimit, noteSpend, type BudgetNote, type BudgetScope,
+} from './limits.ts';
 import { log } from './log.ts';
 import { MoltedError, mailboxFromSetup, type MoltedClient, type SendAnswer } from './molted.ts';
 import { RETRYABLE, formatDuration, formatUtc } from './notifier.ts';
@@ -197,7 +202,37 @@ export function undoNoticeText(removed: { run: NoticeRun | null; noticesPending:
 
 // ---- how the notice queue is doing -----------------------------------------------
 
-export type NoticeReason = 'idle' | 'sending' | 'hourly_limit' | 'daily_limit' | 'monthly_limit' | 'alerts_first' | 'molted_unreachable' | 'molted_blocked';
+export type NoticeReason = 'idle' | 'sending' | 'hourly_limit' | 'daily_limit' | 'monthly_limit' | 'alerts_first' | 'molted_unreachable' | 'molted_blocked'
+  | 'hourly_reserve' | 'daily_reserve' | 'monthly_reserve' | 'budget_unreadable';
+
+// ---- the reserve for the owner's alerts -------------------------------------------
+
+const RESERVE_FIELD: Record<BudgetScope, 'alertReserveHour' | 'alertReserveDay' | 'alertReserveMonth'> = { hour: 'alertReserveHour', day: 'alertReserveDay', month: 'alertReserveMonth' };
+const RESERVE_REASON: Record<BudgetScope, NoticeReason> = { hour: 'hourly_reserve', day: 'daily_reserve', month: 'monthly_reserve' };
+
+/**
+ * How many emails subscribers may still cause before one of the three windows would be down
+ * to its reserve, by the last budget answer. Infinity when no window has a limit. Zero or
+ * less means stop. A window the note says nothing about does not count.
+ */
+export function reserveRoom(note: BudgetNote, sub: SubscribersConfig, now: number): number {
+  let room = Infinity;
+  for (const scope of BUDGET_SCOPES) {
+    const left = budgetLeft(note, scope, now);
+    if (typeof left === 'number') room = Math.min(room, left - sub[RESERVE_FIELD[scope]]);
+  }
+  return room;
+}
+
+/** The window whose reserve holds subscriber email back right now, the longest one first. Null when none does. */
+export function reserveHold(note: BudgetNote, sub: SubscribersConfig, now: number): { scope: BudgetScope; left: number; reserve: number; limit: number | null } | null {
+  for (const scope of BUDGET_SCOPES) {
+    const left = budgetLeft(note, scope, now);
+    const reserve = sub[RESERVE_FIELD[scope]];
+    if (typeof left === 'number' && left - reserve <= 0) return { scope, left, reserve, limit: note[scope].limit };
+  }
+  return null;
+}
 
 export interface NoticeHealth {
   waiting: number;
@@ -213,6 +248,11 @@ export interface NoticeHealth {
   /** Subscribe attempts that reached Molted today, and the ones the budget turned away. */
   confirmationsToday: number;
   confirmationsRefusedToday: number;
+  /**
+   * What is known of Molted's own numbers. `unreadable` and `ok` are never the same line
+   * anywhere: one says how much is left and when it was read, the other says that nobody knows.
+   */
+  budget: { state: 'ok' | 'unreadable' | 'not_read'; readAt: string | null };
   /** One or two plain sentences for `doctor`. */
   why: string;
 }
@@ -238,19 +278,42 @@ export function noticeHealth(store: Store, config: Config, now: number): NoticeH
   let until: number | null = null;
   const limit = moltedLimit(store, now);
   const hold = activeHold(store, now);
+  const note = budgetNote(store);
+  const unread = note !== null && note.failed;
+  const reserve = note && !unread ? reserveHold(note, sub, now) : null;
+  // A reserve that is not smaller than the whole allowance never lets anything through. Then no time is promised.
+  const never = reserve !== null && reserve.limit !== null && reserve.limit <= reserve.reserve;
   if (q.waiting > 0) {
     if (limit) { reason = limit.reason; until = limit.until; }
     else if (hold) { reason = hold.reason; until = hold.until; }
     else if (store.pendingOutbox().length > 0) reason = 'alerts_first';
     else if (sentToday >= sub.noticesPerDay) { reason = 'daily_limit'; until = nextDay(now); }
     else if (sentThisHour >= sub.noticesPerHour) { reason = 'hourly_limit'; until = nextHour(now); }
+    else if (unread) reason = 'budget_unreadable';
+    else if (reserve) {
+      reason = RESERVE_REASON[reserve.scope];
+      until = never ? null : reserve.scope === 'hour' ? nextHour(now) : reserve.scope === 'day' ? nextDay(now) : nextMonth(now);
+    }
     else reason = 'sending';
   }
   const n = `${q.waiting} notice${q.waiting === 1 ? ' is' : 's are'} waiting`;
   const days = Math.ceil(q.waiting / sub.noticesPerDay);
   const pace = days > 1 ? ` At ${sub.noticesPerDay} a day the queue needs about ${days} more days. A larger list needs a paid Molted plan and higher budgets.` : '';
   const when = until === null ? '' : ` They continue at ${formatUtc(until)}.`;
+  const unreadWhy = (): string => `${n}. Molted's send budget could not be read (${note!.failure}), so the pinger cannot tell how much room your own alerts have left and sends no notice until it can.`
+    + ` The last try was at ${formatUtc(note!.triedAt)} and the next follows within a minute. ${note!.readAt > 0 ? `It was last read at ${formatUtc(note!.readAt)}.` : 'It has not been read once.'}`;
+  const reserveWhy = (): string => {
+    const r = reserve!;
+    const span = r.scope === 'hour' ? ['this hour', 'an hour'] : r.scope === 'day' ? ['today', 'a day'] : ['this month', 'a month'];
+    // A number that nobody refreshed for minutes says so, because then the monitor is probably not running.
+    const age = now - note!.readAt;
+    const old = age > 5 * MIN ? ` Molted's numbers were read at ${formatUtc(note!.readAt)}, ${formatDuration(age)} ago, so the monitor may not be running.` : '';
+    return `${n}. Molted reports ${r.left} send${r.left === 1 ? '' : 's'} left ${span[0]}, and the last ${r.reserve} of ${span[1]} are kept for your own alerts (public.subscribers.${RESERVE_FIELD[r.scope]}).`
+      + `${never ? ` The whole allowance of ${span[1]} is ${r.limit}, so no notice can go out while both stay as they are.` : when}${old}`;
+  };
   const why = reason === 'idle' ? `No notice is waiting. ${sentToday} of ${sub.noticesPerDay} sent today.`
+    : reason === 'budget_unreadable' ? unreadWhy()
+    : reason === 'hourly_reserve' || reason === 'daily_reserve' || reason === 'monthly_reserve' ? reserveWhy()
     : reason === 'sending' ? `${n} and going out, at most ${sub.noticesPerHour} an hour and ${sub.noticesPerDay} a day.${pace}`
     : reason === 'alerts_first' ? `${n} behind your own alerts, which are sent first. They continue when the outbox is empty.`
     : reason === 'molted_unreachable' ? `${n}. Molted could not be reached.${when}`
@@ -261,8 +324,10 @@ export function noticeHealth(store: Store, config: Config, now: number): NoticeH
   return {
     waiting: q.waiting, updates: q.updates, reason, until: until === null ? null : new Date(until).toISOString(),
     sentThisHour, sentToday, perHour: sub.noticesPerHour, perDay: sub.noticesPerDay,
-    confirmationsToday: store.budgetCount('confirmation', dayWindow(now)),
+    // A use of the box that the reserve held back spent its place in the budget and reached nobody.
+    confirmationsToday: Math.max(0, store.budgetCount('confirmation', dayWindow(now)) - store.budgetCount('confirmation_unsent', dayWindow(now))),
     confirmationsRefusedToday: store.budgetCount('confirmation_refused', dayWindow(now)),
+    budget: { state: note === null ? 'not_read' : unread ? 'unreadable' : 'ok', readAt: note && note.readAt > 0 ? new Date(note.readAt).toISOString() : null },
     why,
   };
 }
@@ -295,6 +360,7 @@ export class Subscribers {
   private mailboxId: string | null = null;
   private listReadAt = 0;
   private lastLook: (() => Promise<unknown>) | null;
+  private budgetRead: Promise<BudgetNote | null> | null = null;
 
   /**
    * `lastLook` runs once right before an update's notices are queued. The monitor passes the
@@ -380,8 +446,47 @@ export class Subscribers {
     return 'ok';
   }
 
+  // ---- what Molted says is left ------------------------------------------------------
+
+  /**
+   * The last budget answer when it may still be used, read again when it may not. Null means
+   * the pinger does not know what is left, and then nothing is sent to subscribers: "could
+   * not look" is never taken for "plenty left". Molted is asked at most once a minute.
+   */
+  private async budget(now: number): Promise<BudgetNote | null> {
+    const note = budgetNote(this.store);
+    if (budgetUsable(note, now)) return note;
+    if (!budgetReadDue(note, now)) return null;
+    // The notice queue and the subscribe box may ask in the same moment. One read serves both.
+    this.budgetRead ??= this.molted.getBudget().then(
+      (budget) => noteBudget(this.store, budget, now),
+      (err: unknown) => {
+        const status = err instanceof MoltedError ? err.status : -1;
+        const failure = status > 0 ? `Molted answered ${status}` : err instanceof MoltedError && err.code === 'bad_budget' ? 'the answer was not a budget' : 'Molted could not be reached';
+        noteBudgetFailure(this.store, failure, now);
+        log('budget_read_failed', { status });
+        return null;
+      },
+    ).finally(() => { this.budgetRead = null; });
+    return this.budgetRead;
+  }
+
   /** The call to the list's subscribe route. Only the outcome is logged, never the address. */
   private async forward(listId: string, address: string, hash: string): Promise<void> {
+    // The visitor has their answer. Now, and only now, Molted's own numbers are looked at: a
+    // confirmation that would eat into the reserve for the owner's alerts is not asked for.
+    const now = this.now();
+    const note = await this.budget(now).catch(() => null);
+    if (!note || reserveRoom(note, this.sub, now) < 1) {
+      // Nothing reached Molted, so the person may try again. The place in the budget stays spent.
+      this.store.clearSubscribeMark(hash);
+      this.store.budgetAdd('confirmation_refused', dayWindow(now));
+      this.store.budgetAdd('confirmation_unsent', dayWindow(now));
+      log('subscribe_not_forwarded', { why: note ? 'alert_reserve' : 'budget_unreadable' });
+      return;
+    }
+    // Counted before the call, like its place in the budget: a call whose answer is lost may still cost an email.
+    noteSpend(this.store);
     try {
       const status = await this.molted.subscribe(listId, address);
       log('subscribe_forwarded', { status });
@@ -501,11 +606,17 @@ export class Subscribers {
     if (this.store.pendingOutbox().length > 0) return;
     const hour = hourWindow(now);
     const day = dayWindow(now);
-    const room = Math.min(
+    const fixed = Math.min(
       this.sub.noticesPerHour - this.store.budgetCount('notice', hour),
       this.sub.noticesPerDay - this.store.budgetCount('notice', day),
       PER_TICK,
     );
+    if (fixed <= 0) return;
+    // The budgets in the config are an upper bound. What Molted says is left, less the reserve
+    // for the owner's alerts, is the other one. Not knowing it sends nothing.
+    const note = await this.budget(now);
+    if (!note) return;
+    const room = Math.min(fixed, reserveRoom(note, this.sub, now));
     if (room <= 0) return;
 
     // A queue can wait for days. Before more of it goes out, drop the people who left the list since.
@@ -567,6 +678,7 @@ export class Subscribers {
     if (answer.status === 'queued' || answer.status === 'scheduled' || answer.status === 'pending_approval') {
       this.store.budgetAdd('notice', hourWindow(now));
       this.store.budgetAdd('notice', dayWindow(now));
+      noteSpend(this.store);
       this.store.finishNotice(job.id, 'sent');
       return true;
     }

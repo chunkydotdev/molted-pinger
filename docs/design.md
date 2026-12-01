@@ -870,7 +870,10 @@ the in-repo fake of Molted. None of it has run against production yet.
       "noticesPerHour": 20,
       "noticesPerDay": 50,
       "confirmationsPerHour": 5,
-      "confirmationsPerDay": 10
+      "confirmationsPerDay": 10,
+      "alertReserveHour": 5,
+      "alertReserveDay": 10,
+      "alertReserveMonth": 20
     }
   }
 }
@@ -884,6 +887,7 @@ the in-repo fake of Molted. None of it has run against production yet.
 | `holdSeconds` | 120 (0 to 3600) | How long a published update waits before its notices are queued |
 | `noticesPerHour`, `noticesPerDay` | 20, 50 | How many notices the pinger sends, per UTC clock hour and UTC day |
 | `confirmationsPerHour`, `confirmationsPerDay` | 5, 10 | How many uses of the subscribe box may reach Molted. Each can cost one confirmation email |
+| `alertReserveHour`, `alertReserveDay`, `alertReserveMonth` | 5, 10, 20 (0 and up) | How much of what Molted says the workspace may still send stays free for the owner's alerts. See "The reserve for the owner's alerts" |
 
 A per hour number larger than its per day number is a config error.
 
@@ -900,8 +904,9 @@ default.
 - 10 confirmations a day is half of the 20 a day of a workspace in its first
   week. The form alone can never use up a day, on any plan.
 - 50 notices a day is more than a workspace in its first two weeks can send.
-  Then Molted answers a notice with "daily limit", the queue stops until the
-  next day and says why. See "what has no branch" under the first rule.
+  The budgets are fixed numbers and do not know that. The reserve does: it
+  reads what is really left from Molted and stops the queue ten sends before
+  the day is used up. See "The reserve for the owner's alerts".
 
 ### What setup creates, and what doctor checks
 
@@ -948,10 +953,12 @@ and the repair of each of the four.
 step: `subscriber_list` (with the confirmed and the pending count),
 `subscriber_template`, `subscriber_journey`, `subscriber_journey_active`.
 A missing or inactive journey is an **error** with "run setup again",
-because then nobody can confirm. Two more steps follow: `notices` (how many
-wait and why) and `subscribe_box` (how many uses of the box reached Molted
-today, and how many the budget turned away). The report carries the counts
-under `subscribers`. It never carries an address.
+because then nobody can confirm. Three more steps follow: `send_budget`
+(what Molted says is left this hour, today and this month, read by `doctor`
+itself, beside the reserve, and an **error** when it cannot be read),
+`notices` (how many wait and why) and `subscribe_box` (how many uses of the
+box reached Molted today, and how many were turned away). The report
+carries the counts under `subscribers`. It never carries an address.
 
 ### The confirmation email
 
@@ -1107,13 +1114,140 @@ An update that has waited more than 24 hours with an empty mark is stamped
 and not sent. Old news is not emailed after the monitor was off for a day.
 
 **What the page and doctor say.** The public model has `notices`, null or
-`{ waiting, reason }` with one of four fixed words, and the page has one
-line in the subscribe box: "250 email notices about recent updates are still
+`{ waiting, reason }` with one of six fixed words (`sending`,
+`hourly_limit`, `daily_limit`, `delayed`, `reserve`, `budget_unreadable`),
+and the page has one line in the subscribe box: "250 email notices about recent updates are still
 waiting. Sending continues tomorrow, because of the daily sending limit."
 `doctor` says the same with the numbers behind it, and how many days the
 queue needs at the current budget. 300 subscribers on the default budget
 take six days. That is in the test suite, and the README says that a list of
 that size needs a paid plan and higher budgets.
+
+### The reserve for the owner's alerts
+
+The budgets above are the pinger's own numbers. What the workspace may
+really send is Molted's to say. Its budget read, `GET /v1/agent/budget`,
+reports what is used and what remains for the UTC hour, day and month
+(`molted-api-notes.md`, Budget), and during a new Free workspace's first
+two weeks its daily number is the lower limit of those weeks. The pinger
+reads it and keeps a reserve.
+
+- **The rule.** No notice is sent and no confirmation email is asked for
+  while that would leave fewer than `alertReserveHour` (5) sends for the
+  hour, `alertReserveDay` (10) for the day or `alertReserveMonth` (20) for
+  the month. The fixed budgets stay as an upper bound, and the reserve is a
+  floor beside them. Whichever allows less decides.
+- **Alerts are never held back by it.** The outbox does not read the
+  budget. An alert, a reminder, a recovery and a command confirmation are
+  sent whatever is left, and Molted decides.
+- **When it is read.** At the start of a batch of notices, and after a use
+  of the subscribe box has been answered and before Molted is asked for the
+  subscription. An answer is used for one minute and the route is asked at
+  most once in a minute, plus once when a new clock hour begins. An idle
+  pinger never asks. A use of the box that the reserve holds back gets the
+  usual page, no call is made, its place in the confirmation budget stays
+  spent and its address may try again.
+- **Between two reads the pinger counts its own sends.** Every alert,
+  notice and forwarded subscribe is taken off the remembered number, for
+  all three windows. The answer and the count are one row in the `meta`
+  table (`send_budget`), so a restart keeps them and the page and `doctor`
+  read the same thing.
+- **An answer that contradicts it wins.** When Molted answers any send
+  with "limit used up", the remembered budget is marked stale and is not
+  used again. The queue and the form already stop for that window, and the
+  next batch reads afresh.
+- **When the budget cannot be read, nothing is sent to subscribers.** No
+  answer, a 5xx, a 404 from a server without the route, and an answer that
+  is not three well formed windows all count as "could not look". The
+  client refuses a window whose number is missing, negative or not a
+  number, and accepts "no limit" only as an explicit `null` for both the
+  limit and what remains.
+  The other choice was to fall back to the fixed budgets, or half of them.
+  That was rejected. The fixed budgets are exactly what breaks the rule in
+  a young workspace, half of 50 is still more than its 20 a day, and "the
+  budget cannot be read" would then send more than "the budget says 12 are
+  left". A notice can wait and an alert cannot. In the commonest cause,
+  Molted being unreachable, a send would fail anyway. The cost is a key
+  that may never read the budget: then no notice ever goes out, and the
+  page and `doctor` say so until someone fixes it.
+- **Two states, two texts.** "Plenty left" and "could not look" never
+  share a line. The queue's reason is `sending` or `budget_unreadable`.
+  The page says "Sending is paused, because the sending allowance could
+  not be checked. It continues when it can be checked again." `doctor`'s
+  `notices` step names the failure, the time of the last try and when the
+  budget was last read, or that it never was. Its `send_budget` step is an
+  error. When the reserve is the reason, the page says "Sending is paused
+  for now, because the rest of the sending allowance is kept for service
+  alerts.", and `doctor` gives the number Molted reported, the reserve, the
+  config field and when sending continues. When the reserve is not smaller
+  than the whole allowance, `doctor` says that no notice can go out while
+  both stay as they are, and promises no time. Numbers that nobody
+  refreshed for five minutes are reported with their age, because then the
+  monitor is probably not running.
+- **A reserve of 0** switches that window's reserve off. The read still
+  happens, and the queue then stops when nothing is left instead of being
+  told so by a blocked send.
+
+**Sends to the owner may not count at all.** Molted does not count a send
+to a verified team address (a workspace member's own verified email, or a
+confirmed notification address) toward the daily or the monthly limit, only
+toward the hourly one (Molted's agent reference, Verified Team Addresses).
+When `alertTo` is such an address, which it is when the owner's account
+email and `alertTo` are the same, a day used up by notices never blocked an
+alert in the first place, and only the hourly reserve protects anything.
+The pinger does not ask Molted which case it is in. It keeps all three
+reserves in both, and it takes its own alerts off the daily and monthly
+count although Molted may not. Both errors are on the careful side: fewer
+notices in a day, never a blocked alert. An owner whose `alertTo` is a
+verified team address can set `alertReserveDay` and `alertReserveMonth` to
+0. The fake Molted counts every send against every window, the less
+helpful case.
+
+The four facts about this rule:
+
+1. *Driven to fail.* Fourteen mutations, each seen red and restored. With
+   the reserve taken out of the notice queue, "a workspace at 20 a day with
+   40 notices queued" failed with seven others: the queue sent twenty, and
+   the alert was blocked. With an unreadable budget treated as no limit,
+   the three "could not look" tests and the stale numbers test failed. With
+   the pinger's own notices not counted between reads, and with its alerts
+   not counted, the cache tests failed. With the form ignoring the reserve,
+   and with the form sending while the budget is unreadable, each of the
+   two form tests failed. With a missing number read as "no limit", the
+   client test failed. With the route asked on every pass, and with a
+   failed read retried on every pass, the request counts failed. With
+   `budget_unreadable` reported as `sending`, and with the page using the
+   reserve's sentence for it, the "could not look" tests failed. With the
+   hourly reserve dropped, the hourly test failed. With a limit answer no
+   longer marking the budget stale, that test failed. With the outbox made
+   to obey the reserve, the alert tests failed.
+2. *What has no branch.* The pinger trusts a well formed answer. If Molted
+   answered with numbers that are not the workspace's real ones, nothing
+   here could tell, and only a blocked send would correct it. Sends by
+   anything else in the same workspace are seen at the next read, up to a
+   minute late, and so is a confirmation email Molted holds back and sends
+   in a later window. Two monitors on one workspace each keep the reserve
+   and do not know of each other's sends in between. The reserve is a
+   number, not a forecast: an incident with more than ten emails in a day
+   in which notices took the rest still runs out, and a reply that is not
+   an alert spends from it too. On a plan that lets a workspace send past
+   its monthly allowance, the budget read reports nothing remaining for the
+   month, and notices stop at the monthly reserve although Molted would
+   take them (set `alertReserveMonth` to 0 there). The test alert of
+   another process is not counted between reads. Whether `alertTo` is a
+   verified team address is not checked.
+3. *What share of cases it runs on.* Every notice goes through the one
+   `sendDue` and every use of the form through the one `forward`, and both
+   ask the same function. There is no other sender of subscriber mail. It
+   runs on no alert, by design.
+4. *What invalidates it.* A change at Molted to what the budget read
+   counts, to its windows being UTC clock windows, or to what `null`
+   means. A new sender of subscriber mail that does not ask. A second
+   process that sends from the same database. A read that is true when it
+   is made says nothing about the next minute: the count of the pinger's
+   own sends is what keeps it true, and only for the pinger's own sends.
+   Nothing of this has run against production Molted. Every test uses the
+   in-repo fake.
 
 ### History is never emailed
 
@@ -1199,16 +1333,16 @@ next window starts with the alert.
    holds every notice back" failed. With the form ignoring Molted's limit,
    "once Molted says a limit is used up" failed. With the notice day budget
    removed, the pacing test failed.
-2. *What has no branch.* The pinger does not know the workspace's real
-   limit. The rule holds when the two budgets and `limits.maxEmailsPerDay`
-   fit into the plan together, which the defaults do on Free from the third
-   week on. In a Free workspace's first two weeks (20 and 50 a day) the
-   **owner's own notices** can use the day up, and a later alert of that day
-   then waits for midnight UTC. A stranger cannot cause that: the form's
-   share is 10. Nothing in the code lowers the notice budget for a young
-   workspace. Other things that spend the same allowance are not counted at
-   all: the test alert, the cap notice, anything else the workspace sends
-   outside the pinger. A confirmation Molted itself holds back and sends in
+2. *What has no branch.* The fixed budgets do not know the workspace's real
+   limit. They fit into the plan together with `limits.maxEmailsPerDay` on
+   Free from the third week on. In a Free workspace's first two weeks (20
+   and 50 a day) they are larger than the day, and it is the reserve that
+   keeps the **owner's own notices** from using it up ("The reserve for the
+   owner's alerts", with its own four facts and what it does not cover).
+   Other things that spend the same allowance are not counted by the fixed
+   budgets at all: the test alert, the cap notice, anything else the
+   workspace sends outside the pinger. The reserve sees them at its next
+   read. A confirmation Molted itself holds back and sends in
    a later window is not counted by the pinger a second time. The per client
    limit is in memory and starts again with the process.
 3. *What share of cases it runs on.* Every use of the form goes through the
@@ -1216,8 +1350,9 @@ next window starts with the alert.
    There is no other caller of the list's subscribe route or of
    `request-send` for a notice.
 4. *What invalidates it.* A config whose budgets do not fit the plan. A
-   second route or command that subscribes or sends. A change at Molted to
-   how sends are counted, or to a confirmation being one email per call at
+   second route or command that subscribes or sends, or one that does not
+   ask for the send budget first. A change at Molted to how sends are
+   counted, or to a confirmation being one email per call at
    most. Running two monitors on one workspace: each has its own budgets.
 
 **2. A notice is never sent twice, and a batch survives a restart.**
@@ -1271,7 +1406,10 @@ reasons. No function that logs takes an address.
    template and the journey. It reads 14 answers of the subscribe route, the
    model, seven other public requests, the private page and its JSON, and
    every log line of a run with a subscribe, a publish, notices, a
-   suppressed recipient, a failed send and a limit.
+   suppressed recipient, a failed send and a limit. The same run has a
+   budget read that fails and one that answers with marked strings in every
+   field, a notice queue held by "could not look" and one held by the
+   reserve, and nothing of those answers may show up anywhere.
    `test/subscribers-cli.test.ts` does the same for the log of a real `run`
    process.
 3. *What has no branch.* A message from Molted's own error body is part of

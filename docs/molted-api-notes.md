@@ -61,6 +61,16 @@ one changes, change this file and the fake together.
 | `{{molted:unsubscribe_url}}` in the body of a send is replaced with the recipient's own unsubscribe link, and the one click unsubscribe headers are attached whenever the link is used. | Molted's agent reference, System Variables | 2026-12-01 |
 | Lists, templates and journeys are in `docs/molted-lists-notes.md`. | | 2026-12-01 |
 
+## Budget
+
+| Fact | Checked in | Date |
+|---|---|---|
+| `GET /v1/agent/budget` returns `{tenantId, monthly: {used, limit, remaining}, daily: {used, limit, remaining}, hourly: {used, limit, remaining}, inbound, negativeSignals, timestamp}` for the whole workspace. The pinger reads `limit` and `remaining` of the three send windows and nothing else. | Molted's agent reference, Check Budget | 2026-12-01 (not called live) |
+| The three windows are the UTC clock hour, the UTC day and the UTC calendar month, the same windows a blocked send names (`hourly_limit_exceeded`, `daily_limit_exceeded`, `monthly_limit_exceeded`). | Molted's agent reference, Check Budget, confirmed with Molted | 2026-12-01 |
+| During a new Free workspace's first two weeks `daily.limit` is the limit of that week (20, then 50), not the plan's 100. | Molted's agent reference, Check Budget | 2026-12-01 |
+| A send to a verified team address (a workspace member's own verified email, or a confirmed notification address) does not count toward the daily or the monthly limit. It counts toward the hourly limit. | Molted's agent reference, Verified Team Addresses | 2026-12-01 |
+| The pinger treats anything but HTTP 200 with three windows that each carry a non-negative number for `remaining` as "the budget could not be read". It reads "no limit" only from `limit` and `remaining` both being `null`. | The pinger's own rule | 2026-12-01 |
+
 ## Threads
 
 | Fact | Checked in | Date |
@@ -114,3 +124,10 @@ one changes, change this file and the fake together.
     commands. Molted already flags an honest reply that quotes the alert as
     a low injection risk. That the longer list does not raise it to high,
     which the pinger refuses, is not checked.
+13. The budget read against production. It has never been called live by
+    this project. That its numbers move with every accepted send at once,
+    and that a `null` in a send window means "no limit" (the reference says
+    so for the inbound allowance, and its example shows numbers for the
+    three send windows), are read from the reference and not observed. The
+    pinger cannot tell a well formed answer with wrong numbers from a right
+    one.

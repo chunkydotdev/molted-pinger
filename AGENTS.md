@@ -461,9 +461,15 @@ Tell the developer, in these words or close to them:
   emails and 50 notices a day, which is enough for a few dozen subscribers.
   With a few hundred, one update takes days to reach everyone and they need
   a paid Molted plan and higher budgets under `public.subscribers`.
-- In the first two weeks of a Free workspace, set `noticesPerDay` to 5 and
-  then 25, or their own notices can hold back a later alert of the same day.
-- `doctor` and the page say how many notices are waiting and why.
+- The pinger reads from Molted what the workspace may still send and keeps
+  the last 5 sends of an hour, 10 of a day and 20 of a month free for their
+  own alerts (`alertReserveHour`, `alertReserveDay`, `alertReserveMonth`).
+  In the first week of a Free workspace that leaves ten notices a day.
+- `doctor` and the page say how many notices are waiting and why. The
+  `send_budget` step of `doctor` shows what Molted says is left. When it is
+  an error, Molted's budget could not be read and no subscriber mail goes
+  out until it can. Alerts are not affected. Run `doctor` again later and
+  do not lower a reserve to work around it.
 
 Never raise a budget on your own. Never put an address on the list yourself.
 

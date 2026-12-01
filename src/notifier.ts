@@ -2,7 +2,7 @@
 // a crash or a Molted outage delays an alert and never loses or doubles it.
 import type { CheckConfig, Config } from './config.ts';
 import type { CheckResult } from './checker.ts';
-import { limitOf, noteMoltedLimit } from './limits.ts';
+import { limitOf, noteMoltedLimit, noteSpend } from './limits.ts';
 import { log } from './log.ts';
 import { MoltedError, mailboxFromSetup, type MoltedClient, type SendAnswer, type SendBody } from './molted.ts';
 import type { Incident, OutboxEvent, OutboxItem, Store } from './store.ts';
@@ -288,6 +288,7 @@ export class Notifier {
       mailboxId: await this.getMailboxId(), sendReason: 'molted-pinger daily cap notice',
     });
     if (this.classify(answer) === 'sent') {
+      noteSpend(this.store);
       this.store.setMeta('cap_notice_day', dayKey);
       log('cap_reached', { max });
     } else {
@@ -423,6 +424,8 @@ export class Notifier {
 
     this.store.updateOutbox(item.id, { status: 'sent', sentAt: now, requestId: answer.requestId, lastError: null });
     this.store.setMeta('last_sent_at', now);
+    // Taken off what the last budget read said was left, so the notice queue sees it before the next read.
+    noteSpend(this.store);
     if (answer.status === 'pending_approval') {
       this.noteError(`Molted is holding an email for approval (${answer.reason ?? 'pending_approval'}). Approve it in the Molted app.`);
     }
