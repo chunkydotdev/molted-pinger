@@ -88,6 +88,56 @@ export interface ThreadAnswer {
   envelopedMessages: EnvelopedMessage[];
 }
 
+/** A Molted list, as far as the pinger reads it. */
+export interface ListInfo {
+  id: string;
+  name: string;
+  doubleOptIn: boolean;
+  status: string;
+  subscriberCount: number;
+}
+export interface ListStats {
+  subscriberCount: number;
+  pendingCount: number;
+  unsubscribedCount: number;
+}
+export interface TemplateInfo {
+  id: string;
+  slug: string;
+  type: string;
+  /** `active` once a version is published. */
+  status: string;
+  currentVersionId: string | null;
+  subjectTemplate: string | null;
+  htmlTemplate: string | null;
+  textTemplate: string | null;
+}
+export interface TemplateContent {
+  subjectTemplate: string;
+  htmlTemplate: string;
+  textTemplate: string;
+  variables: Array<{ name: string; type: string; required: boolean; description?: string }>;
+}
+export interface JourneyInfo {
+  id: string;
+  name: string;
+  status: string;
+  triggerEvent: string;
+  triggerConditions: Record<string, unknown>;
+  steps: Array<{ id: string; order: number; type: string; templateId: string | null }>;
+}
+
+const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+const strOrNull = (v: unknown): string | null => (typeof v === 'string' ? v : null);
+const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+const obj = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {});
+
+function toList(v: unknown): ListInfo | null {
+  const d = obj(v);
+  if (typeof d.id !== 'string' || !d.id) return null;
+  return { id: d.id, name: str(d.name), doubleOptIn: d.doubleOptIn === true, status: str(d.status), subscriberCount: num(d.subscriberCount) };
+}
+
 export function resolveBaseUrl(env: Record<string, string | undefined>): string {
   return (env.MOLTED_BASE_URL || DEFAULT_BASE_URL).replace(/\/+$/, '');
 }
@@ -228,6 +278,119 @@ export class MoltedClient {
     const { data } = await this.call('GET', `/v1/agent/threads/${encodeURIComponent(id)}`);
     const d = (data ?? {}) as Partial<ThreadAnswer>;
     return { thread: d.thread as ThreadItem, envelopedMessages: Array.isArray(d.envelopedMessages) ? d.envelopedMessages : [] };
+  }
+
+  // ---- lists, templates and journeys (the subscriber slice) ---------------------
+  // See docs/molted-lists-notes.md for each fact used here.
+
+  /** A read that answers null for "there is no such thing" (404) and throws for everything else. */
+  private async read(path: string): Promise<unknown> {
+    try {
+      return (await this.call('GET', path)).data;
+    } catch (err) {
+      if (err instanceof MoltedError && err.status === 404) return null;
+      throw err;
+    }
+  }
+
+  async createList(input: { name: string; description: string }): Promise<ListInfo> {
+    const { data } = await this.call('POST', '/v1/agent/lists', { body: { ...input, type: 'announcement', doubleOptIn: true } });
+    const list = toList(data);
+    if (!list) throw new MoltedError('Molted returned no list', 0, null, null);
+    return list;
+  }
+
+  async getList(id: string): Promise<ListInfo | null> {
+    return toList(await this.read(`/v1/agent/lists/${encodeURIComponent(id)}`));
+  }
+
+  /** Lists that are not archived. */
+  async listLists(): Promise<ListInfo[]> {
+    const { data } = await this.call('GET', '/v1/agent/lists?limit=200');
+    return Array.isArray(data) ? data.map(toList).filter((l): l is ListInfo => l !== null) : [];
+  }
+
+  async listStats(id: string): Promise<ListStats> {
+    const d = obj((await this.call('GET', `/v1/agent/lists/${encodeURIComponent(id)}/stats`)).data);
+    return { subscriberCount: num(d.subscriberCount), pendingCount: num(d.pendingCount), unsubscribedCount: num(d.unsubscribedCount) };
+  }
+
+  /** One page of a list's subscribers, every status, newest first. */
+  async listSubscribers(id: string, limit: number, offset: number): Promise<Array<{ email: string; status: string }>> {
+    const { data } = await this.call('GET', `/v1/agent/lists/${encodeURIComponent(id)}/subscribers?limit=${limit}&offset=${offset}`);
+    if (!Array.isArray(data)) throw new MoltedError('Molted returned no subscriber list', 0, null, null);
+    return data.map((r) => ({ email: str(obj(r).email), status: str(obj(r).status) }));
+  }
+
+  /** The list's own subscribe route. Never the capture route. Returns the status of the subscription. */
+  async subscribe(listId: string, email: string): Promise<string> {
+    const { data } = await this.call('POST', `/v1/agent/lists/${encodeURIComponent(listId)}/subscribers`, { body: { email, source: 'form' } });
+    return str(obj(data).status) || 'unknown';
+  }
+
+  async unsubscribe(listId: string, email: string): Promise<void> {
+    await this.call('POST', `/v1/agent/lists/${encodeURIComponent(listId)}/unsubscribe`, { body: { email } });
+  }
+
+  async getTemplate(idOrSlug: string): Promise<TemplateInfo | null> {
+    const d = obj(await this.read(`/v1/templates/${encodeURIComponent(idOrSlug)}`));
+    if (typeof d.id !== 'string' || !d.id) return null;
+    return {
+      id: d.id, slug: str(d.slug), type: str(d.type), status: str(d.status), currentVersionId: strOrNull(d.currentVersionId),
+      subjectTemplate: strOrNull(d.subjectTemplate), htmlTemplate: strOrNull(d.htmlTemplate), textTemplate: strOrNull(d.textTemplate),
+    };
+  }
+
+  /** A transactional template with its first version, published in the same call. Returns its id. */
+  async createTemplate(input: { slug: string; name: string; content: TemplateContent }): Promise<{ id: string; published: boolean }> {
+    const { data } = await this.call('POST', '/v1/templates', { body: { ...input, type: 'transactional', approvalRequired: false, autoPublish: true } });
+    const d = obj(data);
+    const id = obj(d.template).id;
+    if (typeof id !== 'string' || !id) throw new MoltedError('Molted returned no template', 0, null, null);
+    return { id, published: obj(d.publishResult).status === 'published' };
+  }
+
+  async addTemplateVersion(id: string, content: TemplateContent): Promise<void> {
+    await this.call('POST', `/v1/templates/${encodeURIComponent(id)}/versions`, { body: content });
+  }
+
+  /** True when the newest version is live now. False when Molted holds it for a person's approval. */
+  async publishTemplate(id: string): Promise<boolean> {
+    const { data } = await this.call('POST', `/v1/templates/${encodeURIComponent(id)}/publish`, { body: {} });
+    return obj(data).status === 'published';
+  }
+
+  async createJourney(input: { name: string; triggerEvent: string; triggerConditions: Record<string, string> }): Promise<string> {
+    const { data } = await this.call('POST', '/v1/journeys', { body: input });
+    const id = obj(data).id;
+    if (typeof id !== 'string' || !id) throw new MoltedError('Molted returned no journey', 0, null, null);
+    return id;
+  }
+
+  /** A journey with its steps. Null when there is none: a 404 and an answer without a journey in it both count. */
+  async getJourney(id: string): Promise<JourneyInfo | null> {
+    const d = obj(await this.read(`/v1/journeys/${encodeURIComponent(id)}`));
+    if (typeof d.id !== 'string' || !d.id) return null;
+    const steps = Array.isArray(d.steps) ? d.steps.map((raw) => {
+      const st = obj(raw);
+      return { id: str(st.id), order: num(st.step_order), type: str(st.step_type), templateId: strOrNull(obj(st.config).templateId) };
+    }) : [];
+    return { id: d.id, name: str(d.name), status: str(d.status), triggerEvent: str(d.trigger_event), triggerConditions: obj(d.trigger_conditions), steps };
+  }
+
+  /** Every journey of the workspace, without steps or conditions. */
+  async listJourneys(): Promise<Array<{ id: string; name: string; status: string; triggerEvent: string }>> {
+    const { data } = await this.call('GET', '/v1/journeys');
+    if (!Array.isArray(data)) return [];
+    return data.map((r) => obj(r)).filter((r) => typeof r.id === 'string').map((r) => ({ id: r.id as string, name: str(r.name), status: str(r.status), triggerEvent: str(r.trigger_event) }));
+  }
+
+  async addJourneySendStep(id: string, templateId: string, dedupeKeyPrefix: string): Promise<void> {
+    await this.call('POST', `/v1/journeys/${encodeURIComponent(id)}/steps`, { body: { stepOrder: 1, stepType: 'send', config: { templateId, dedupeKeyPrefix, payload: {} } } });
+  }
+
+  async setJourneyStatus(id: string, status: 'active' | 'paused'): Promise<void> {
+    await this.call('PATCH', `/v1/journeys/${encodeURIComponent(id)}`, { body: { status } });
   }
 }
 

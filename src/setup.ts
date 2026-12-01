@@ -8,6 +8,8 @@ import { ConfigError, loadConfig, type Config } from './config.ts';
 import { MoltedClient, MoltedError, mailboxFromSetup, resolveBaseUrl, type SetupAnswer } from './molted.ts';
 import { alertingHealth, sendTestAlert } from './notifier.ts';
 import { Store } from './store.ts';
+import { checkSubscriberSetup, ensureSubscriberSetup, type SubscriberReport } from './subscriber-setup.ts';
+import { subscribersEnabled } from './subscribers.ts';
 
 type Env = Record<string, string | undefined>;
 
@@ -28,6 +30,8 @@ export interface SetupReport {
 export interface DoctorReport extends SetupReport {
   molted: { readyToSend: boolean | null };
   alerting: ReturnType<typeof alertingHealth> | null;
+  /** Present only when subscribers are switched on. Counts, never an address. */
+  subscribers?: SubscriberReport | null;
   notChecked: string[];
 }
 
@@ -147,6 +151,8 @@ export interface SetupOptions {
   name?: string;
   /** Where the test alert goes. Defaults to `email`. */
   alertTo?: string;
+  /** The config, when there is a valid one. With subscribers switched on, setup also creates what double opt-in needs. */
+  config?: Config | null;
   env: Env;
   dataDir: string;
   wait?: boolean;
@@ -319,6 +325,16 @@ async function setupPass(opts: SetupOptions): Promise<{ report: SetupReport; exi
   }
   steps.push({ id: 'plan', status: 'done', owner: 'agent', why: 'Molted says this workspace is ready to send.' });
 
+  // 2b. Subscribers of the public page, only when the owner switched them on.
+  if (opts.config && subscribersEnabled(opts.config)) {
+    const store = new Store(join(opts.dataDir, 'pinger.db'));
+    try {
+      steps.push(await ensureSubscriberSetup(client, opts.config, store, Date.now()));
+    } finally {
+      store.close();
+    }
+  }
+
   // 3. One test alert. The dedupe key is derived from the address, so re-running setup never sends a second one.
   const to = opts.alertTo ?? opts.email;
   const mailboxId = mailboxFromSetup(setup);
@@ -418,6 +434,9 @@ export async function runDoctor(opts: DoctorOptions): Promise<{ report: DoctorRe
   }
 
   let alerting: DoctorReport['alerting'] = null;
+  let subscribers: SubscriberReport | null | undefined;
+  const wantSubscribers = config !== null && subscribersEnabled(config);
+  const doctorClient = resolved ? new MoltedClient({ baseUrl: resolveBaseUrl(opts.env), apiKey: resolved.apiKey }) : null;
   const dbPath = join(opts.dataDir, 'pinger.db');
   if (!existsSync(dbPath)) {
     steps.push({ id: 'daemon', status: 'todo', owner: 'agent', why: 'The monitor has never run here. There is no database in the data directory.', do: 'Start it with `npm start` or `docker compose up -d`.' });
@@ -436,9 +455,19 @@ export async function runDoctor(opts: DoctorOptions): Promise<{ report: DoctorRe
           ? { id: 'outbox', status: 'warning', owner: 'agent', why: [`${alerting.outboxDepth} emails are waiting in the outbox.`, alerting.lastError ? `Last send problem at ${alerting.lastError.at}. ${alerting.lastError.message}.` : '', alerting.capReached ? 'The daily email limit is reached, so alerts are paused until midnight UTC.' : ''].filter(Boolean).join(' '), do: 'Waiting emails are retried on their own. A problem that stays needs a look at the Molted steps above.' }
           : { id: 'outbox', status: 'done', owner: 'agent', why: `Nothing is waiting in the outbox. ${alerting.sentToday} of ${alerting.maxEmailsPerDay} emails sent today.` });
       }
+      if (config && wantSubscribers) {
+        const checked = await checkSubscriberSetup(doctorClient, config, store, Date.now());
+        steps.push(...checked.steps);
+        subscribers = checked.report;
+      }
     } finally {
       store.close();
     }
+  }
+  if (config && wantSubscribers && subscribers === undefined) {
+    const checked = await checkSubscriberSetup(doctorClient, config, null, Date.now());
+    steps.push(...checked.steps);
+    subscribers = checked.report;
   }
   if (!steps.some((s) => s.id === 'outbox')) steps.push({ id: 'outbox', status: 'done', owner: 'agent', why: 'No outbox yet. Nothing has been queued.' });
 
@@ -450,8 +479,10 @@ export async function runDoctor(opts: DoctorOptions): Promise<{ report: DoctorRe
       next: nextOf(steps),
       molted: { readyToSend: moltedReady },
       alerting,
+      ...(subscribers !== undefined ? { subscribers } : {}),
       // Doctor never claims more than it looked at.
-      notChecked: ['whether an alert email reaches the inbox (run test-alert and look)', 'the Cloudflare Tunnel, if you use one (open the public hostname yourself)'],
+      notChecked: [
+        ...(wantSubscribers ? ['whether a confirmation email reaches an inbox and its button works (subscribe with an address of your own and look)'] : []),'whether an alert email reaches the inbox (run test-alert and look)', 'the Cloudflare Tunnel, if you use one (open the public hostname yourself)'],
     },
     exitCode,
   };

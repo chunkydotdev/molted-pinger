@@ -48,7 +48,40 @@ export interface PublicConfig {
   attribution: boolean;
   /** A CSS hex colour, lowercase, or null. */
   accent: string | null;
+  /** The address of the status page itself, for the link in a notice. Null means notices carry no link. */
+  pageUrl: string | null;
+  subscribers: SubscribersConfig;
 }
+
+/** Email subscribers of the public page. Off unless the owner switches it on. */
+export interface SubscribersConfig {
+  enabled: boolean;
+  /** The name of the Molted list that holds the subscribers. */
+  listName: string;
+  /** How long a published update waits before its notices are queued. `undo` cancels them in that time. */
+  holdSeconds: number;
+  noticesPerHour: number;
+  noticesPerDay: number;
+  /** How many subscribe attempts may reach Molted. Each can cost one confirmation email. */
+  confirmationsPerHour: number;
+  confirmationsPerDay: number;
+}
+
+/**
+ * Defaults for the subscriber budgets. Molted's Free plan allows 40 emails an hour and 100
+ * a day for the whole workspace, and the monitor's own alerts are capped at
+ * `limits.maxEmailsPerDay` (default 30). 10 + 50 + 30 is 90 of 100 a day, and 5 + 20 is 25
+ * of 40 an hour, so the alerts keep at least 15 an hour whatever the form and the notice
+ * queue do. See docs/design.md, "Subscribers".
+ */
+const SUBSCRIBER_NUMBERS = {
+  holdSeconds: { def: 120, min: 0, max: 3_600 },
+  noticesPerHour: { def: 20, min: 1, max: 10_000 },
+  noticesPerDay: { def: 50, min: 1, max: 100_000 },
+  confirmationsPerHour: { def: 5, min: 1, max: 1_000 },
+  confirmationsPerDay: { def: 10, min: 1, max: 10_000 },
+} as const;
+type SubscriberNumber = keyof typeof SUBSCRIBER_NUMBERS;
 
 export interface Config {
   alertTo: string;
@@ -152,25 +185,55 @@ function oneLine(raw: unknown, max: number, field: string): string {
  * The `public` section. Its values are public by declaration and are taken as written:
  * `${env:NAME}` is never resolved here, so no secret can arrive through them.
  */
+/** An http or https address without userinfo, normalised. Used for the two addresses the public section may carry. */
+function publicUrl(value: unknown, field: string): string | null {
+  if (value === undefined) return null;
+  const problem = 'must be an http or https URL without a username or password';
+  if (typeof value !== 'string' || value.length > 2000 || /[\s\u0000-\u001f\u007f"'<>`\\]/.test(value)) fail(field, problem);
+  let parsed: URL | null = null;
+  try {
+    parsed = new URL(value);
+  } catch {
+    parsed = null;
+  }
+  if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.username || parsed.password) fail(field, problem);
+  return parsed.href;
+}
+
+function parseSubscribers(raw: unknown, title: string): SubscribersConfig {
+  const given = raw === undefined ? {} : raw;
+  if (!isObject(given)) fail('public.subscribers', 'must be an object');
+  noUnknownKeys(given, ['enabled', 'listName', ...Object.keys(SUBSCRIBER_NUMBERS)], 'public.subscribers.');
+  if (given.enabled !== undefined && typeof given.enabled !== 'boolean') fail('public.subscribers.enabled', 'must be true or false');
+  const number = (key: SubscriberNumber): number => {
+    const t = SUBSCRIBER_NUMBERS[key];
+    const v = given[key];
+    if (v === undefined) return t.def;
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < t.min || v > t.max) fail(`public.subscribers.${key}`, `must be a whole number from ${t.min} to ${t.max}`);
+    return v;
+  };
+  const out: SubscribersConfig = {
+    enabled: given.enabled === true,
+    listName: given.listName === undefined ? `${title} updates` : oneLine(given.listName, 100, 'public.subscribers.listName'),
+    holdSeconds: number('holdSeconds'),
+    noticesPerHour: number('noticesPerHour'),
+    noticesPerDay: number('noticesPerDay'),
+    confirmationsPerHour: number('confirmationsPerHour'),
+    confirmationsPerDay: number('confirmationsPerDay'),
+  };
+  if (out.noticesPerHour > out.noticesPerDay) fail('public.subscribers.noticesPerHour', 'must not be larger than noticesPerDay');
+  if (out.confirmationsPerHour > out.confirmationsPerDay) fail('public.subscribers.confirmationsPerHour', 'must not be larger than confirmationsPerDay');
+  return out;
+}
+
 function parsePublic(raw: unknown): PublicConfig {
   if (!isObject(raw)) fail('public', 'must be an object');
-  noUnknownKeys(raw, ['title', 'description', 'url', 'liveStates', 'attribution', 'accent'], 'public.');
+  noUnknownKeys(raw, ['title', 'description', 'url', 'pageUrl', 'liveStates', 'attribution', 'accent', 'subscribers'], 'public.');
   const title = oneLine(raw.title, 80, 'public.title');
   const description = raw.description === undefined ? null : oneLine(raw.description, 300, 'public.description');
-
-  let url: string | null = null;
-  if (raw.url !== undefined) {
-    const problem = 'must be an http or https URL without a username or password';
-    if (typeof raw.url !== 'string' || raw.url.length > 2000 || /[\s\u0000-\u001f\u007f"'<>`\\]/.test(raw.url)) fail('public.url', problem);
-    let parsed: URL | null = null;
-    try {
-      parsed = new URL(raw.url);
-    } catch {
-      parsed = null;
-    }
-    if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.username || parsed.password) fail('public.url', problem);
-    url = parsed.href;
-  }
+  const url = publicUrl(raw.url, 'public.url');
+  const pageUrl = publicUrl(raw.pageUrl, 'public.pageUrl');
+  const subscribers = parseSubscribers(raw.subscribers, title);
 
   const flag = (key: 'liveStates' | 'attribution'): boolean => {
     const v = raw[key];
@@ -184,7 +247,7 @@ function parsePublic(raw: unknown): PublicConfig {
     if (typeof raw.accent !== 'string' || !HEX_COLOUR.test(raw.accent)) fail('public.accent', 'must be a hex colour such as "#7c3aed"');
     accent = raw.accent.toLowerCase();
   }
-  return { title, description, url, liveStates: flag('liveStates'), attribution: flag('attribution'), accent };
+  return { title, description, url, liveStates: flag('liveStates'), attribution: flag('attribution'), accent, pageUrl, subscribers };
 }
 
 export function parseConfig(raw: unknown, env: Env): Config {

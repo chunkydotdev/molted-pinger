@@ -7,12 +7,13 @@ import { Monitor } from './daemon.ts';
 import { log } from './log.ts';
 import { MoltedClient, MoltedError, VERSION, resolveBaseUrl } from './molted.ts';
 import { Notifier } from './notifier.ts';
-import { describePost, publishPost, updatePost, type PostResult } from './posts.ts';
+import { describePost, publishPost, undoPost, updatePost, type PostResult } from './posts.ts';
 import { buildPublicStatus, startPublicServer } from './public.ts';
 import { ReplyPoller } from './replies.ts';
 import { STARTED_KEY, BindRefusedError, assertBindAllowed, buildStatus, startServer, type RunningServer } from './server.ts';
 import { HEARTBEAT_KEY, resolveApiKey, runDoctor, runSetup } from './setup.ts';
 import { Store } from './store.ts';
+import { Subscribers, noticePlanText, noticesLive, retireNotices, subscribersEnabled, undoNoticeText } from './subscribers.ts';
 
 const USAGE = `molted-pinger ${VERSION}
 
@@ -23,7 +24,9 @@ Commands
         [--name <name>]     The developer's name for the Molted account. Default is the part of the address before the @.
         [--wait]            Keep polling until the person has done their step (10 minutes at most).
         [--wait-timeout <seconds>]
-  doctor                    Read-only report: Molted, config, checks, daemon, outbox. Prints JSON.
+        With public.subscribers.enabled in the config, setup also creates the subscriber list,
+        the confirmation template and the journey that sends it. Safe to re-run as well.
+  doctor                    Read-only report: Molted, config, checks, daemon, outbox, subscribers. Prints JSON.
   run                       The monitor: scheduler, alerts, reply reader, status page.
                             With a "public" section in the config, also the public status page.
   check [--json]            Run every check once and print the results. Sends nothing.
@@ -37,6 +40,8 @@ Publishing to the public status page. Nothing is ever posted automatically. Thes
                             Add an update to an open post. The default status is identified.
   incident resolve <post id> [--text <text>]
                             Close a post.
+  incident undo <post id>   Take back the newest update of a post, or the whole post when it has only one.
+                            Email notices that were not sent yet are cancelled. A sent one cannot be recalled.
   incident list [--json] [--all]
                             Open posts and the ones resolved in the last 14 days. --all for every post.
 
@@ -53,6 +58,9 @@ Environment
   PINGER_PASSWORD    Required for any bind address other than loopback.
   PINGER_PUBLIC_HOST Bind address of the public status page. Default 127.0.0.1
   PINGER_PUBLIC_PORT Port of the public status page. Default 8378. Used only with a "public" section.
+  PINGER_TRUST_PROXY Set to 1 only when the public page is reached through a proxy you run, such as the
+                     Cloudflare Tunnel. The subscribe box then limits each visitor by the address the
+                     proxy reports. Leave it unset on a listener that can be reached directly.
   MOLTED_BASE_URL    Default https://mailbox.molted.email
 
 Agents: read AGENTS.md for the whole setup.
@@ -113,7 +121,7 @@ async function cmdSetup(args: string[]): Promise<number> {
   const name = option(args, '--name');
   const timeout = Number(option(args, '--wait-timeout'));
   const { report, exitCode } = await runSetup({
-    email, name, alertTo: tryConfig()?.alertTo ?? email, env, dataDir,
+    email, name, alertTo: tryConfig()?.alertTo ?? email, config: tryConfig(), env, dataDir,
     wait: flag(args, '--wait') || Number.isFinite(timeout) && timeout > 0,
     ...(Number.isFinite(timeout) && timeout > 0 ? { waitTimeoutMs: timeout * 1000 } : {}),
   });
@@ -176,7 +184,7 @@ function options(args: string[], name: string): string[] {
   return values;
 }
 
-const INCIDENT_USAGE = 'Usage: incident publish --check <id> [--impact outage|degraded] [--title <text>] [--text <text>], incident update <post id> [--status <status>] --text <text>, incident resolve <post id> [--text <text>], incident list [--json] [--all].';
+const INCIDENT_USAGE = 'Usage: incident publish --check <id> [--impact outage|degraded] [--title <text>] [--text <text>], incident update <post id> [--status <status>] --text <text>, incident resolve <post id> [--text <text>], incident undo <post id>, incident list [--json] [--all].';
 
 /**
  * `incident publish | update | resolve | list`. It writes to the same database the daemon
@@ -189,12 +197,15 @@ function cmdIncident(args: string[]): number {
     process.stderr.write(message + '\n');
     return 1;
   };
+  let loaded: { config: Config; store: Store } | null = null;
   const answer = (r: PostResult): number => {
     if (!r.ok) return refuse(r.error, r.message);
-    out({ ok: true, post: describePost(r.post) });
+    // With subscribers on: when the notices leave and to how many people. Without, nothing is said.
+    const notices = loaded ? noticePlanText(loaded.config, loaded.store, r.update, 'cli') : '';
+    out({ ok: true, post: describePost(r.post), ...(notices ? { notices } : {}) });
     return 0;
   };
-  if (sub !== 'publish' && sub !== 'update' && sub !== 'resolve' && sub !== 'list') return refuse('usage', INCIDENT_USAGE);
+  if (sub !== 'publish' && sub !== 'update' && sub !== 'resolve' && sub !== 'undo' && sub !== 'list') return refuse('usage', INCIDENT_USAGE);
 
   let config: Config;
   try {
@@ -203,6 +214,7 @@ function cmdIncident(args: string[]): number {
     return refuse('config_invalid', `Config error. ${err instanceof ConfigError ? err.message : 'the config could not be loaded'}`);
   }
   const store = new Store(join(dataDir, 'pinger.db'));
+  loaded = { config, store };
   try {
     const now = Date.now();
     if (sub === 'list') {
@@ -227,10 +239,20 @@ function cmdIncident(args: string[]): number {
     }
     const publicId = rest[0];
     if (!publicId || publicId.startsWith('--')) return refuse('id_required', `Give the id of the post first. Run incident list to see the open ones. ${INCIDENT_USAGE}`);
-    if (sub === 'resolve') return answer(updatePost(store, { publicId, status: 'resolved', text: option(rest, '--text'), now, source: 'cli' }));
+    if (sub === 'undo') {
+      const done = undoPost(store, publicId);
+      if (!done.ok) return refuse(done.error, done.message);
+      const r = done.removed;
+      out({
+        ok: true, removed: { post: r.post.publicId, title: r.post.title, status: r.update.status, text: r.update.text, wholePost: r.removedPost, reopened: r.reopened },
+        notices: { sent: r.run?.sent ?? 0, cancelled: r.cancelled, message: undoNoticeText(r) || 'Subscribers were not emailed about it.' },
+      });
+      return 0;
+    }
+    if (sub === 'resolve') return answer(updatePost(store, { publicId, status: 'resolved', text: option(rest, '--text'), now, source: 'cli', config }));
     const status = option(rest, '--status') ?? 'identified';
     if (status === 'resolved') return refuse('bad_status', 'The status of an update is investigating, identified or monitoring. Use incident resolve to close a post.');
-    return answer(updatePost(store, { publicId, status, text: option(rest, '--text'), now, source: 'cli' }));
+    return answer(updatePost(store, { publicId, status, text: option(rest, '--text'), now, source: 'cli', config }));
   } finally {
     store.close();
   }
@@ -281,17 +303,24 @@ async function cmdRun(): Promise<number> {
   store.setMeta(STARTED_KEY, Date.now());
   const server = await startServer({ host, port, password, status: () => buildStatus({ config, store, now: Date.now() }) });
   log('started', { url: server.url, checks: config.checks.length, auth: password ? 'basic' : 'none (loopback only)' });
+  // Subscribers exist only when the owner switched them on. Otherwise nothing of them runs,
+  // and whatever a past run left waiting is cancelled so it can never go out late.
+  const subscribers = config.public && subscribersEnabled(config) ? new Subscribers({ config, store, molted, lastLook: () => poller.poll() }) : null;
+  if (!subscribers) retireNotices(store, Date.now());
   let publicServer: RunningServer | null = null;
   if (config.public) {
     try {
-      publicServer = await startPublicServer({ host: publicHost, port: publicPort, status: () => buildPublicStatus({ config, store, now: Date.now() }) });
+      publicServer = await startPublicServer({
+        host: publicHost, port: publicPort, status: () => buildPublicStatus({ config, store, now: Date.now() }),
+        ...(subscribers ? { subscribe: { open: () => subscribers.open(), handle: (r) => subscribers.subscribe(r), trustProxy: env.PINGER_TRUST_PROXY === '1' } } : {}),
+      });
     } catch {
       await server.close();
       store.close();
       process.stderr.write('The public status page could not listen on PINGER_PUBLIC_HOST and PINGER_PUBLIC_PORT. Is the port in use?\n');
       return 1;
     }
-    log('public_started', { url: publicServer.url, components: config.checks.filter((c) => c.public).length });
+    log('public_started', { url: publicServer.url, components: config.checks.filter((c) => c.public).length, subscribers: subscribers ? (noticesLive(config, store) ? 'on' : 'on, waiting for setup') : 'off' });
   }
 
   const refreshMolted = async () => {
@@ -310,6 +339,7 @@ async function cmdRun(): Promise<number> {
   let lastFlush = 0;
   let lastPoll = 0;
   let lastMolted = 0;
+  let lastStats = 0;
   const pollEvery = Math.max(15, Number(env.PINGER_REPLY_POLL_SECONDS) || 60) * 1000;
   const loop = setInterval(() => {
     if (busy || stopping) return;
@@ -326,11 +356,18 @@ async function cmdRun(): Promise<number> {
           lastFlush = now;
           store.setMeta(HEARTBEAT_KEY, { at: now, pid: process.pid });
           await notifier.flush();
+          // After the alerts, never before them: notices whose hold is over, as far as the budgets go.
+          if (subscribers) await subscribers.tick();
         }
         if (now - lastPoll >= pollEvery) {
           lastPoll = now;
           const applied = await poller.poll();
           if (applied > 0) await notifier.flush();
+        }
+        if (subscribers && now - lastStats >= 10 * 60_000) {
+          lastStats = now;
+          await subscribers.refreshStats();
+          subscribers.maintain();
         }
       } catch (err) {
         log('loop_error', { error: err instanceof Error ? err.name : 'error' });

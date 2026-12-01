@@ -432,3 +432,127 @@ for (const [flagName, flags] of [['liveStates on', {}], ['liveStates off', { liv
     }
   });
 }
+
+// ---- subscribers ---------------------------------------------------------------------------
+//
+// The same guard for the subscriber slice. Subscriber addresses live in Molted and, for as long
+// as a notice waits, in the notice queue. They are planted in every state an address can be in,
+// each with the "zq" marker, together with the ids of what setup made in Molted. None of it may
+// reach a public surface: not the page, not the JSON, not any answer of the subscribe route.
+// Nor the private status page, nor a log line.
+
+const SUBSCRIBER_NEEDLES: Record<string, string> = {
+  'a subscriber who has not confirmed': 'zq-pending@example.com',
+  'a confirmed subscriber': 'zq-active@example.com',
+  'a subscriber with a notice waiting': 'zq-queued@example.com',
+  'an address that used the box twice today': 'zq-limited@example.com',
+  'an address Molted has suppressed': 'zq-suppressed@example.com',
+  'an address that unsubscribed': 'zq-left@example.com',
+  'an address turned away by the budget': 'zq-overbudget@example.com',
+  'text that is not an address': 'zq-not-an-address',
+  'a trap field value': 'zq-trap-value',
+};
+
+async function subscriberWorld() {
+  const { world: makeWorld, postForm, client } = await import('./subscribers-world.ts');
+  const { startServer, buildStatus: privateStatus } = await import('../src/server.ts');
+  const { setLogSink } = await import('../src/log.ts');
+  const lines: string[] = [];
+  setLogSink((line) => lines.push(line));
+  // One notice an hour: after the first batch one address is still in the queue.
+  const w = await makeWorld({ noticesPerHour: 1, noticesPerDay: 50, confirmationsPerHour: 4, confirmationsPerDay: 4 });
+  const pub = await w.serve({ trustProxy: true });
+  const priv = await startServer({ host: '127.0.0.1', port: 0, password: undefined, status: () => privateStatus({ config: w.h.config, store: w.h.store, now: w.h.clock.now() }) });
+  const answers: Array<[string, string]> = [];
+  const ask = async (where: string, fields: Record<string, string> | string, headers: Record<string, string> = client(), path = '/subscribe') => {
+    const a = await postForm(pub.url, fields, headers, path);
+    answers.push([where, `${a.status}\n${a.headers}\n\n${a.body}`]);
+    await w.h.subscribers!.idle();
+  };
+  const ids = () => ({ 'the list id': w.setup.listId, 'the template id': w.setup.templateId, 'the template slug': w.setup.templateSlug, 'the journey id': w.setup.journeyId });
+  return { w, pub, priv, lines, answers, ask, ids, done: async () => { setLogSink(null); await priv.close(); await w.cleanup(); } };
+}
+
+test('subscriber addresses and the ids of the Molted list never reach a public surface, the private page or the log', async () => {
+  const s = await subscriberWorld();
+  const { w } = s;
+  try {
+    const { fake } = w.h;
+    // Every state an address can be in.
+    await s.ask('the answer to a new address', { email: 'zq-pending@example.com' });
+    await s.ask('the answer to an address that will confirm', { email: 'zq-active@example.com' });
+    assert.ok(fake.pressConfirm('zq-active@example.com'));
+    fake.seedSubscriber(w.listId, 'zq-queued@example.com');
+    fake.seedSubscriber(w.listId, 'zq-left@example.com', 'unsubscribed');
+    fake.suppress('zq-suppressed@example.com');
+    await s.ask('the answer to a suppressed address', { email: 'zq-suppressed@example.com' });
+    await s.ask('the answer to the first use by an address', { email: 'zq-limited@example.com' });
+    await s.ask('the answer to the second use by the same address', { email: 'zq-limited@example.com' });
+    await s.ask('the answer when the budget is spent', { email: 'zq-overbudget@example.com' });
+    await s.ask('the answer to a subscribed address', { email: 'zq-active@example.com' });
+    await s.ask('the answer to an unsubscribed address', { email: 'zq-left@example.com' });
+    await s.ask('the answer to a filled trap field', { email: 'zq-pending@example.com', website: 'zq-trap-value' });
+    await s.ask('the answer to text that is not an address', { email: 'zq-not-an-address <zq@example.com>' });
+    await s.ask('the answer to a body that is too large', `email=zq-pending%40example.com&pad=${'zq'.repeat(2000)}`);
+    await s.ask('the answer to a body of the wrong type', JSON.stringify({ email: 'zq-pending@example.com' }), { 'content-type': 'application/json' });
+    await s.ask('the answer to two addresses', 'email=zq-pending%40example.com&email=zq-active%40example.com');
+    await s.ask('the answer to a post on another path', { email: 'zq-pending@example.com' }, {}, '/api/status');
+
+    // A publish and a notice run: one notice goes out, one stays queued with its address in the database.
+    const { updateId, publicId } = w.publish('PUBMARK-NOTICE-41 we are on it');
+    w.h.clock.advance(121_000);
+    await w.run(3);
+    assert.equal(w.noticeRequests().length, 1);
+    // And a suppressed recipient on the way, a failure and a limit, so those log lines exist too.
+    fake.clickUnsubscribe(w.h.store.noticeAddresses()[0]!);
+    w.h.clock.advance(3_600_000);
+    await w.run(2);
+    w.update(publicId, 'PUBMARK-NOTICE-42 still on it');
+    w.h.clock.advance(3_600_000);
+    fake.failSends = 1;
+    await w.run(2);
+    fake.hourlyLimit = 0;
+    w.h.clock.advance(3_600_000);
+    await w.run(2);
+    fake.hourlyLimit = null;
+    fake.seedSubscriber(w.listId, 'zq-queued@example.com'.replace('queued', 'queued2'));
+    w.update(publicId, 'PUBMARK-NOTICE-43 fixed', 'resolved');
+    w.h.clock.advance(3_600_000);
+    await w.run(2);
+
+    // The plants are real.
+    const held = w.h.store.noticeAddresses().join(' ');
+    assert.match(held, /zq-(queued|active|queued2)@example\.com/, 'an address is in the notice queue right now');
+    assert.equal(fake.subscription(w.listId, 'zq-pending@example.com')!.status, 'pending');
+    assert.equal(fake.subscription(w.listId, 'zq-limited@example.com')!.status, 'pending');
+    assert.equal(fake.subscription(w.listId, 'zq-overbudget@example.com'), null, 'the budget turned that one away');
+    assert.ok(w.h.store.noticeRun(updateId));
+    assert.ok(w.subscribeCalls().length >= 3);
+    for (const id of Object.values(s.ids())) assert.ok(id.length >= 8);
+
+    const needles = { ...SUBSCRIBER_NEEDLES, ...s.ids(), 'a second queued address': 'zq-queued2@example.com' };
+    const surfaces: Array<[string, string]> = [...s.answers];
+    surfaces.push(['the public model', JSON.stringify(buildPublicStatus({ config: w.h.config, store: w.h.store, now: w.h.clock.now() }))]);
+    for (const [where, path, init] of [['the public page', '/', {}], ['the public JSON', '/api/status', {}], ['/healthz', '/healthz', {}], ['a GET of the subscribe route', '/subscribe', {}],
+      ['a 404 for an address', '/zq-active@example.com', {}], ['a HEAD of the page', '/', { method: 'HEAD' }], ['a PUT', '/subscribe', { method: 'PUT', body: 'email=zq-pending%40example.com' }]] as Array<[string, string, RequestInit]>) {
+      surfaces.push([where, await everything(await fetch(`${s.pub.url}${path}`, init))]);
+    }
+    surfaces.push(['the private status JSON', await everything(await fetch(`${s.priv.url}/api/status`))]);
+    surfaces.push(['the private status page', await everything(await fetch(`${s.priv.url}/`))]);
+    surfaces.push(['the log', s.lines.join('\n')]);
+    assert.equal(surfaces.length, 14 + 1 + 7 + 3, 'fourteen answers of the subscribe route, the model, seven other public requests, the private page twice and the log');
+    for (const [where, text] of surfaces) {
+      for (const [what, needle] of Object.entries(needles)) assert.ok(!text.includes(needle), `${what} (${needle}) leaked into ${where}`);
+      // The private page and the log hold private things of their own. No subscriber address is one of them.
+      if (!where.startsWith('the private') && where !== 'the log') assert.doesNotMatch(text, /zq/i, `something private leaked into ${where}`);
+      assert.doesNotMatch(text, /zq-[a-z0-9]+@/i, `an address leaked into ${where}`);
+    }
+    // Not vacuous: the page shows the box, the posts and the waiting notices, and the log has the lines of a whole run.
+    const page = surfaces.find(([where]) => where === 'the public page')![1];
+    assert.match(page, /<form method="post" action="\/subscribe">/);
+    assert.match(page, /PUBMARK-NOTICE-43 fixed/);
+    assert.match(page, /email notices? about (a recent update|recent updates) (is|are) still waiting/);
+    const events = new Set(s.lines.map((l) => (JSON.parse(l) as { event: string }).event));
+    for (const e of ['subscribe_forwarded', 'subscribe_not_forwarded', 'notices_queued', 'notices_dropped', 'notice_send_failed', 'notice_blocked']) assert.ok(events.has(e), `the log has a ${e} line`);
+  } finally { await s.done(); }
+});

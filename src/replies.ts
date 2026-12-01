@@ -4,8 +4,9 @@ import type { Config } from './config.ts';
 import { log } from './log.ts';
 import { MoltedError, type EnvelopedMessage, type MoltedClient } from './molted.ts';
 import type { Notifier } from './notifier.ts';
-import { MAX_POST_TEXT, cleanText, publishPost, updatePost, type PostResult } from './posts.ts';
+import { MAX_POST_TEXT, cleanText, publishPost, undoPost, updatePost, type PostResult } from './posts.ts';
 import type { Incident, Store } from './store.ts';
+import { noticePlanText, undoNoticeText } from './subscribers.ts';
 
 export type BasicCommand =
   | { kind: 'ack' }
@@ -13,8 +14,9 @@ export type BasicCommand =
   | { kind: 'unmute' }
   | { kind: 'status' };
 
-/** The three commands that write to the public status page. `text` is already cleaned and capped. */
+/** The commands that write to the public status page. `text` is already cleaned and capped. `undo` takes none. */
 export type PublishingCommand =
+  | { kind: 'undo' }
   | { kind: 'publish'; text: string | null; truncated: boolean }
   | { kind: 'update'; status: 'identified' | 'monitoring' | 'investigating'; text: string | null; truncated: boolean }
   | { kind: 'resolve'; text: string | null; truncated: boolean };
@@ -22,7 +24,7 @@ export type PublishingCommand =
 export type Command = BasicCommand | PublishingCommand;
 
 export function isPublishing(cmd: Command): cmd is PublishingCommand {
-  return cmd.kind === 'publish' || cmd.kind === 'update' || cmd.kind === 'resolve';
+  return cmd.kind === 'publish' || cmd.kind === 'update' || cmd.kind === 'resolve' || cmd.kind === 'undo';
 }
 
 // A lone carriage return, a form feed or a Unicode line separator ends a line as well. Only the
@@ -37,6 +39,8 @@ const LINE_END = /[\r\v\f\u0085\u2028\u2029]/;
 function parsePublishing(first: string): PublishingCommand | null {
   // Bounded before anything else looks at it: a reply can be very long, and at most 500 characters are kept.
   const line = first.slice(0, 4000).split(LINE_END)[0]!.trim();
+  // `undo` stands alone. "undo that please" is a sentence, not a command.
+  if (/^undo[.!]?$/i.test(line)) return { kind: 'undo' };
   const m = /^(publish|update|resolve)(?:[.!]|\s+(.*))?$/i.exec(line);
   if (!m) return null;
   const word = m[1]!.toLowerCase() as 'publish' | 'update' | 'resolve';
@@ -157,7 +161,7 @@ export class ReplyPoller {
   }
 
   /** The confirmation of a post or an update: where it went and exactly what it says. */
-  private posted(done: Extract<PostResult, { ok: true }>, cmd: PublishingCommand): string {
+  private posted(done: Extract<PostResult, { ok: true }>, cmd: Exclude<PublishingCommand, { kind: 'undo' }>): string {
     const { post, update } = done;
     const head = cmd.kind === 'publish' ? 'Posted to the public status page.'
       : cmd.kind === 'resolve' ? 'Posted to the public status page. The post is closed.'
@@ -171,7 +175,32 @@ export class ReplyPoller {
     const tail = cmd.kind === 'resolve'
       ? `Post ${post.publicId}. It stays under past incidents on the page for 14 days.`
       : `Post ${post.publicId}. Reply update and your text to add to it, or resolve to close it.`;
-    return [head, lines.join('\n'), cmd.truncated ? `Your text was cut to ${MAX_POST_TEXT} characters.` : '', tail].filter(Boolean).join('\n\n');
+    const notices = noticePlanText(this.config, this.store, update, 'reply');
+    return [head, lines.join('\n'), cmd.truncated ? `Your text was cut to ${MAX_POST_TEXT} characters.` : '', notices, tail].filter(Boolean).join('\n\n');
+  }
+
+  /**
+   * `undo` from the owner: the newest update of this incident's newest post is taken off the
+   * page, or the whole post when that was its only update. The answer says plainly whether
+   * subscribers were emailed, because a sent notice cannot be recalled.
+   */
+  private applyUndo(incident: Incident, messageId: string): void {
+    const nothing = (why: string) => {
+      this.notifier.reply(incident, messageId, `Nothing was removed. ${why}`);
+      log('publish_refused', { command: 'undo', check: incident.checkId, incident: incident.ref, why });
+    };
+    const post = this.store.latestPostForIncident(incident.id);
+    if (!post) return nothing('This incident has no post on the public status page.');
+    const done = undoPost(this.store, post.publicId);
+    if (!done.ok) return nothing(done.message);
+    const r = done.removed;
+    const head = r.removedPost ? 'Removed from the public status page. The post is gone.'
+      : r.reopened ? 'Removed from the public status page. The post is open again.'
+      : 'Removed from the public status page. The post keeps its earlier updates.';
+    const lines = [`  Title    ${r.post.title}`, `  Status   ${r.update.status}`, `  Text     ${r.update.text}`];
+    const tail = r.removedPost ? 'Reply publish to post again.' : `Post ${r.post.publicId}. Reply undo again to take back the update before it.`;
+    this.notifier.reply(incident, messageId, [head, lines.join('\n'), undoNoticeText(r), tail].filter(Boolean).join('\n\n'));
+    log('unpublished', { check: incident.checkId, incident: incident.ref, post: r.post.publicId, removedPost: r.removedPost, noticesSent: r.run?.sent ?? 0, noticesCancelled: r.cancelled });
   }
 
   /**
@@ -179,6 +208,7 @@ export class ReplyPoller {
    * with a plain sentence, so the owner never has to guess whether the page changed.
    */
   private applyPublishing(incident: Incident, messageId: string, cmd: PublishingCommand): void {
+    if (cmd.kind === 'undo') return this.applyUndo(incident, messageId);
     // The second lock against posting twice. The first is the list of processed message ids.
     if (this.store.hasUpdateFromMessage(messageId)) {
       log('reply_ignored', { incident: incident.ref, why: 'already posted' });
@@ -207,7 +237,7 @@ export class ReplyPoller {
       const open = this.store.openPostForIncident(incident.id);
       if (!open) return nothing('This incident has no open post on the public status page. Reply publish first.');
       if (cmd.kind === 'update' && cmd.text === null) return nothing('An update needs text. Reply update and say what changed.');
-      done = updatePost(this.store, { publicId: open.publicId, status: cmd.kind === 'resolve' ? 'resolved' : cmd.status, text: cmd.text, now, source: 'reply', messageId });
+      done = updatePost(this.store, { publicId: open.publicId, status: cmd.kind === 'resolve' ? 'resolved' : cmd.status, text: cmd.text, now, source: 'reply', messageId, config: this.config });
     }
     if (!done.ok) {
       if (done.error === 'duplicate_message') return;
@@ -245,9 +275,15 @@ export class ReplyPoller {
     // for the publishing commands only: the other commands keep their 24 hour window.
     const recent = this.store.incidentsWithThreads(now - DAY);
     const recentIds = new Set(recent.map((i) => i.id));
-    const lateOnly = this.store.incidentsWithOpenPosts().filter((i) => !recentIds.has(i.id));
+    // A post that was just closed is read for one more hour, so `undo` can still take the closing update back.
+    // In that hour `undo` is the only command read there.
+    const openPosts = this.store.incidentsWithOpenPosts();
+    const openIds = new Set(openPosts.map((i) => i.id));
+    const late = new Map([...openPosts, ...this.store.incidentsWithRecentPosts(now - 3_600_000)].map((i) => [i.id, i]));
+    const lateOnly = [...late.values()].filter((i) => !recentIds.has(i.id));
     for (const incident of [...recent, ...lateOnly]) {
       const publishingOnly = !recentIds.has(incident.id);
+      const undoOnly = publishingOnly && !openIds.has(incident.id);
       let messages: EnvelopedMessage[];
       try {
         messages = (await this.molted.getThread(incident.threadId!)).envelopedMessages;
@@ -270,6 +306,10 @@ export class ReplyPoller {
         const cmd = parseCommand(m.untrustedContent?.bodyText);
         if (!cmd) {
           log('reply_ignored', { incident: incident.ref, why: 'not a command' });
+          continue;
+        }
+        if (undoOnly && cmd.kind !== 'undo') {
+          log('reply_ignored', { incident: incident.ref, why: 'the incident closed more than a day ago and its post is closed' });
           continue;
         }
         if (isPublishing(cmd)) {

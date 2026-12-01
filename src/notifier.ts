@@ -2,6 +2,7 @@
 // a crash or a Molted outage delays an alert and never loses or doubles it.
 import type { CheckConfig, Config } from './config.ts';
 import type { CheckResult } from './checker.ts';
+import { limitOf, noteMoltedLimit } from './limits.ts';
 import { log } from './log.ts';
 import { MoltedError, mailboxFromSetup, type MoltedClient, type SendAnswer, type SendBody } from './molted.ts';
 import type { Incident, OutboxEvent, OutboxItem, Store } from './store.ts';
@@ -13,7 +14,7 @@ const COOLDOWN_MS = 10 * MIN + 5_000;
 const THREAD_WAIT_MS = 5 * MIN;
 
 // Blocks that clear on their own or once a person acts. The email stays in the outbox.
-const RETRYABLE = new Set([
+export const RETRYABLE = new Set([
   'cooldown', 'hourly_limit_exceeded', 'daily_limit_exceeded', 'budget_exceeded', 'monthly_limit_exceeded',
   'monthly_budget_exceeded', 'free_sends_paused', 'tenant_paused', 'mailbox_paused', 'mailbox_not_active',
   'trial_not_activated', 'subscription_expired', 'domain_throttled', 'warmup_limit', 'lease_conflict',
@@ -88,6 +89,7 @@ const PUBLISHING_HELP = [
   '  publish            post this incident to the public page',
   '  update <text>      add an update to the post',
   '  resolve            close the post',
+  '  undo               take back the last thing you posted',
 ].join('\n');
 
 /** One direct test email, outside the outbox. `key` makes it idempotent: the same key is sent once. */
@@ -404,6 +406,10 @@ export class Notifier {
       const why = `Molted blocked the send (${answer.reason ?? answer.status})`;
       this.store.updateOutbox(item.id, { attempt: item.attempt + 1, nextAttemptAt: now + this.blockedDelay(item.attempt), lastError: why });
       this.noteError(why);
+      // The workspace's allowance is used up. Until the window ends, the subscribe box and the
+      // notice queue ask Molted for nothing, so the next window belongs to this alert first.
+      const limit = limitOf(answer.reason);
+      if (limit) noteMoltedLimit(this.store, limit, now);
       log('send_blocked', { outbox: item.id, event: item.event, check: item.checkId, reason: answer.reason ?? answer.status });
       return false;
     }

@@ -1,0 +1,225 @@
+// What double opt-in needs in the owner's Molted workspace, and the check that it is still
+// there. `setup` creates four things and `doctor` looks at the same four:
+//
+//   1. a list with double opt-in, the register of subscribers
+//   2. a transactional template with the confirm link
+//   3. a journey that sends that template when someone subscribes to that list
+//   4. the journey's activation
+//
+// Molted sends no confirmation email by itself. Without an active journey a person who
+// subscribes gets nothing and cannot confirm, so a missing or inactive journey is an error.
+// See docs/molted-lists-notes.md for every fact used here.
+import type { Config } from './config.ts';
+import { MoltedError, type JourneyInfo, type ListInfo, type MoltedClient, type TemplateInfo } from './molted.ts';
+import type { Step } from './setup.ts';
+import type { Store } from './store.ts';
+import { SUBSCRIBERS_KEY, confirmationContent, noticeHealth, subscriberSetup, type NoticeHealth, type SubscriberSetup } from './subscribers.ts';
+
+/** The event Molted records when an address is subscribed to a double opt-in list and has to confirm. */
+export const PENDING_EVENT = 'list.subscribe.pending';
+
+const RERUN = 'Run `node src/cli.ts setup` again. It creates what is missing and never makes a second copy.';
+
+class SetupProblem extends Error {
+  fix: string;
+  constructor(why: string, fix: string) {
+    super(why);
+    this.fix = fix;
+  }
+}
+
+function templateSlugFor(listId: string): string {
+  return `pinger-confirm-${listId.replace(/[^A-Za-z0-9]/g, '').slice(0, 8).toLowerCase()}`;
+}
+
+function journeyNameFor(listId: string): string {
+  return `Status page confirmation ${listId.replace(/[^A-Za-z0-9]/g, '').slice(0, 8).toLowerCase()}`;
+}
+
+function describe(err: unknown): string {
+  return err instanceof MoltedError ? err.message : 'unexpected error';
+}
+
+/** What is wrong with a list as the subscriber register, or null. */
+function listProblem(list: ListInfo): string | null {
+  if (list.status === 'paused') return `The list "${list.name}" is paused in Molted`;
+  if (!list.doubleOptIn) return `The list "${list.name}" does not require double opt-in`;
+  return null;
+}
+
+/** A journey is the right one when it listens for the pending event of exactly this list. */
+function journeyFits(j: JourneyInfo, listId: string): boolean {
+  return j.triggerEvent === PENDING_EVENT && j.triggerConditions.listId === listId;
+}
+
+function sendStepOf(j: JourneyInfo, template: { id: string; slug: string }): boolean {
+  return j.steps.some((s) => s.type === 'send' && (s.templateId === template.slug || s.templateId === template.id));
+}
+
+/**
+ * Create, find or repair the four things, and store their ids. Every run reads what exists
+ * first and creates only what is missing, so it can be run as often as you like.
+ */
+export async function ensureSubscriberSetup(client: MoltedClient, config: Config, store: Store, now: number): Promise<Step> {
+  const pub = config.public!;
+  const sub = pub.subscribers;
+  const stored = subscriberSetup(store);
+  const made: string[] = [];
+  try {
+    // 1. The list. An archived list cannot be brought back, so it counts as missing.
+    let list = stored ? await client.getList(stored.listId) : null;
+    if (list && list.status === 'archived') list = null;
+    if (!list) {
+      const byName = (await client.listLists()).find((l) => l.name === sub.listName) ?? null;
+      if (byName && !byName.doubleOptIn) {
+        throw new SetupProblem(
+          `A list named "${sub.listName}" already exists in this Molted workspace and does not require double opt-in. The status page never uses a list without it.`,
+          'Choose another name with public.subscribers.listName in pinger.config.json, then run setup again.',
+        );
+      }
+      list = byName ?? await client.createList({ name: sub.listName, description: `People who asked for email updates from ${pub.title}. Managed by molted-pinger.` });
+      if (!byName) made.push('the list');
+    }
+    const wrong = listProblem(list);
+    if (wrong) throw new SetupProblem(`${wrong}. Nobody can subscribe to the status page until that is undone.`, 'Open the list in the Molted app, make it active with double opt-in on, then run setup again.');
+
+    // 2. The confirmation template, with the words for this page.
+    const slug = templateSlugFor(list.id);
+    const want = confirmationContent(pub.title);
+    let template: TemplateInfo | null = await client.getTemplate(slug);
+    let live: boolean;
+    if (!template) {
+      const created = await client.createTemplate({ slug, name: `${pub.title} subscription confirmation`.slice(0, 120), content: want });
+      live = created.published;
+      template = { id: created.id, slug, type: 'transactional', status: live ? 'active' : 'draft', currentVersionId: null, subjectTemplate: want.subjectTemplate, htmlTemplate: want.htmlTemplate, textTemplate: want.textTemplate };
+      made.push('the confirmation template');
+    } else {
+      if (template.type !== 'transactional') {
+        throw new SetupProblem(`The template ${slug} in Molted is not transactional, so a confirmation sent with it would be treated as marketing mail.`, `Delete the template ${slug} in the Molted app, then run setup again.`);
+      }
+      const same = template.subjectTemplate === want.subjectTemplate && template.htmlTemplate === want.htmlTemplate && template.textTemplate === want.textTemplate;
+      live = template.currentVersionId !== null && template.status === 'active';
+      if (!same) {
+        await client.addTemplateVersion(template.id, want);
+        made.push('a new version of the confirmation template');
+      }
+      if (!same || !live) live = await client.publishTemplate(template.id);
+    }
+    if (!live) throw new SetupProblem('Molted holds the confirmation template for a person to approve, so no confirmation email can be sent yet.', 'Ask the developer to approve the template in the Molted app, then run setup again.');
+
+    // 3. The journey for this list. Found by its stored id, or by its name and what it listens for.
+    const name = journeyNameFor(list.id);
+    let journey = stored ? await client.getJourney(stored.journeyId) : null;
+    if (journey && !journeyFits(journey, list.id)) journey = null;
+    if (!journey) {
+      for (const j of await client.listJourneys()) {
+        if (j.name !== name || j.triggerEvent !== PENDING_EVENT) continue;
+        const full = await client.getJourney(j.id);
+        if (full && journeyFits(full, list.id)) {
+          journey = full;
+          break;
+        }
+      }
+    }
+    if (!journey) {
+      const id = await client.createJourney({ name, triggerEvent: PENDING_EVENT, triggerConditions: { listId: list.id } });
+      journey = { id, name, status: 'draft', triggerEvent: PENDING_EVENT, triggerConditions: { listId: list.id }, steps: [] };
+      made.push('the journey');
+    }
+    if (!sendStepOf(journey, template)) {
+      if (journey.steps.length > 0) {
+        throw new SetupProblem(`The journey "${journey.name}" in Molted has steps that setup did not put there, and none of them sends the confirmation template.`, `Delete the journey "${journey.name}" in the Molted app, then run setup again.`);
+      }
+      // Molted refuses a new step on an active journey.
+      if (journey.status === 'active') {
+        await client.setJourneyStatus(journey.id, 'paused');
+        journey = { ...journey, status: 'paused' };
+      }
+      await client.addJourneySendStep(journey.id, slug, 'pinger-confirm');
+      made.push('the journey step that sends the confirmation');
+    }
+
+    // 4. Its activation, then one read to see that all of it is really there.
+    if (journey.status !== 'active') {
+      await client.setJourneyStatus(journey.id, 'active');
+      made.push('the activation of the journey');
+    }
+    const check = await client.getJourney(journey.id);
+    if (!check || check.status !== 'active' || !journeyFits(check, list.id) || !sendStepOf(check, template)) {
+      throw new SetupProblem('The journey that sends the confirmation email is not active after setup tried to make it so.', RERUN);
+    }
+
+    store.setMeta(SUBSCRIBERS_KEY, { listId: list.id, listName: list.name, templateId: template.id, templateSlug: slug, journeyId: journey.id, at: stored?.at ?? now } satisfies SubscriberSetup);
+    const what = made.length === 0 ? 'Nothing had to be created.' : `Created ${made.join(', ')}.`;
+    return { id: 'subscribers', status: 'done', owner: 'agent', why: `The list "${list.name}" requires double opt-in, and an active journey sends the confirmation email. ${what}` };
+  } catch (err) {
+    if (err instanceof SetupProblem) return { id: 'subscribers', status: 'error', owner: 'agent', why: err.message, do: err.fix };
+    if (err instanceof MoltedError && err.status === 403) {
+      return { id: 'subscribers', status: 'error', owner: 'agent', why: `Molted refused to set up the subscriber list. ${describe(err)}`, do: 'The key has to reach the whole workspace with a scope that may manage lists, templates and journeys. Create such a key in the Molted app, set MOLTED_API_KEY and run setup again.' };
+    }
+    return { id: 'subscribers', status: 'error', owner: 'agent', why: `Setting up the subscriber list did not finish. ${describe(err)}`, do: RERUN };
+  }
+}
+
+export interface SubscriberReport {
+  /** People who confirmed. Null when Molted could not be asked. */
+  active: number | null;
+  /** People who have not pressed Confirm yet. */
+  pending: number | null;
+  notices: NoticeHealth;
+}
+
+/** The read-only check for `doctor`: the four things, the two counts and the notice queue. GET requests only. */
+export async function checkSubscriberSetup(client: MoltedClient | null, config: Config, store: Store | null, now: number): Promise<{ steps: Step[]; report: SubscriberReport | null }> {
+  const stored = store ? subscriberSetup(store) : null;
+  if (!store || !stored) {
+    return { steps: [{ id: 'subscribers', status: 'error', owner: 'agent', why: 'Subscribers are switched on in the config, but setup has not created the list, the confirmation template and the journey yet. The page shows no subscribe box.', do: RERUN }], report: null };
+  }
+  const notices = noticeHealth(store, config, now);
+  const queue: Step = notices.waiting === 0 || notices.reason === 'sending'
+    ? { id: 'notices', status: 'done', owner: 'agent', why: notices.why }
+    : { id: 'notices', status: 'warning', owner: 'agent', why: notices.why, do: 'Waiting notices go out on their own. Raise the budgets under public.subscribers only if your Molted plan has the room for them and for your own alerts.' };
+  const refused = notices.confirmationsRefusedToday;
+  const form: Step = refused === 0
+    ? { id: 'subscribe_box', status: 'done', owner: 'agent', why: `${notices.confirmationsToday} of ${config.public!.subscribers.confirmationsPerDay} subscribe attempts reached Molted today.` }
+    : { id: 'subscribe_box', status: 'warning', owner: 'agent', why: `${refused} subscribe attempt${refused === 1 ? ' was' : 's were'} turned away today because the confirmation budget or a Molted limit was used up. Those visitors were told to check their inbox and got no email.`, do: 'If these are real people, raise public.subscribers.confirmationsPerHour and confirmationsPerDay within what your Molted plan allows. If not, the budget did its job.' };
+  if (!client) return { steps: [queue, form], report: { active: null, pending: null, notices } };
+
+  const steps: Step[] = [];
+  const nobody = 'Until this is fixed nobody can confirm a subscription.';
+  let active: number | null = null;
+  let pending: number | null = null;
+  try {
+    const list = await client.getList(stored.listId);
+    if (!list || list.status === 'archived') {
+      steps.push({ id: 'subscriber_list', status: 'error', owner: 'agent', why: `The subscriber list "${stored.listName}" is gone from Molted, and its subscribers with it.`, do: RERUN });
+    } else if (listProblem(list)) {
+      steps.push({ id: 'subscriber_list', status: 'error', owner: 'agent', why: `${listProblem(list)}.`, do: 'Open the list in the Molted app and make it active with double opt-in on.' });
+    } else {
+      const stats = await client.listStats(list.id);
+      active = stats.subscriberCount;
+      pending = stats.pendingCount;
+      steps.push({ id: 'subscriber_list', status: 'done', owner: 'agent', why: `The list "${list.name}" requires double opt-in. ${active} confirmed, ${pending} waiting to confirm.` });
+    }
+
+    const template = await client.getTemplate(stored.templateId);
+    const templateOk = template !== null && template.currentVersionId !== null && template.status === 'active';
+    steps.push(templateOk
+      ? { id: 'subscriber_template', status: 'done', owner: 'agent', why: 'The confirmation template is published.' }
+      : { id: 'subscriber_template', status: 'error', owner: 'agent', why: `${template ? 'The confirmation template has no published version.' : 'The confirmation template is gone from Molted.'} ${nobody}`, do: RERUN });
+
+    const journey = await client.getJourney(stored.journeyId);
+    const fits = journey !== null && journeyFits(journey, stored.listId) && sendStepOf(journey, { id: stored.templateId, slug: stored.templateSlug });
+    steps.push(fits
+      ? { id: 'subscriber_journey', status: 'done', owner: 'agent', why: 'A journey sends the confirmation email when someone subscribes to the list.' }
+      : { id: 'subscriber_journey', status: 'error', owner: 'agent', why: `${journey ? 'The journey no longer sends the confirmation email for this list.' : 'The journey that sends the confirmation email is gone from Molted.'} ${nobody}`, do: RERUN });
+    if (journey) {
+      steps.push(journey.status === 'active'
+        ? { id: 'subscriber_journey_active', status: 'done', owner: 'agent', why: 'The journey is active.' }
+        : { id: 'subscriber_journey_active', status: 'error', owner: 'agent', why: `The journey that sends the confirmation email is ${journey.status || 'not active'}. ${nobody}`, do: RERUN });
+    }
+  } catch (err) {
+    steps.push({ id: 'subscriber_list', status: 'error', owner: 'agent', why: `Molted could not be asked about the subscriber list. ${describe(err)}`, do: 'Try again in a minute.' });
+  }
+  return { steps: [...steps, queue, form], report: { active, pending, notices } };
+}

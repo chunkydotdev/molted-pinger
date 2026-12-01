@@ -10,6 +10,7 @@ import type { Config } from './config.ts';
 import { checkHistory, coverageText, percentText, uptimeOver, type DayState } from './history.ts';
 import { CSS, EXT, LOGO, MOLTED_URL, REPO_URL, STARTED_KEY, esc, freshness, type RunningServer } from './server.ts';
 import type { PublicPost, Store } from './store.ts';
+import { noticeHealth, noticesLive } from './subscribers.ts';
 
 export type ComponentState = 'operational' | 'degraded' | 'outage' | 'unknown';
 export type OverallState = 'operational' | 'degraded' | 'partial_outage' | 'major_outage' | 'unknown';
@@ -81,6 +82,15 @@ export interface PublicStatus {
   /** In the order the groups first appear in the config. `name` is null for components without a group. */
   groups: Array<{ name: string | null; components: PublicComponent[] }>;
   incidents: PublicIncident[];
+  /** True when the page offers the subscribe box: the owner switched subscribers on and setup has run. */
+  subscribe: boolean;
+  /** Email notices that are still waiting, and why in one fixed word. Null when none waits. Never an address. */
+  notices: PublicNotices | null;
+}
+
+export interface PublicNotices {
+  waiting: number;
+  reason: 'sending' | 'hourly_limit' | 'daily_limit' | 'delayed';
 }
 
 /**
@@ -226,7 +236,18 @@ export function buildPublicStatus(opts: { config: Config; store: Store; now: num
     // Only what the owner published: open posts first, then the ones resolved in the last 14 days.
     // The monitor's own incidents are private and never go here.
     incidents: [...posts.open, ...posts.resolved].map(toPublicIncident),
+    subscribe: noticesLive(config, store),
+    notices: publicNotices(config, store, now),
   };
+}
+
+/** The waiting notices as the public may see them: a count and one of four fixed words. */
+function publicNotices(config: Config, store: Store, now: number): PublicNotices | null {
+  if (!noticesLive(config, store)) return null;
+  const h = noticeHealth(store, config, now);
+  if (!Number.isInteger(h.waiting) || h.waiting <= 0) return null;
+  const reason = h.reason === 'sending' ? 'sending' : h.reason === 'hourly_limit' ? 'hourly_limit' : h.reason === 'daily_limit' || h.reason === 'monthly_limit' ? 'daily_limit' : 'delayed';
+  return { waiting: h.waiting, reason };
 }
 
 // ---- the page -----------------------------------------------------------------
@@ -252,6 +273,19 @@ footer.plain { display: block; }
 .post .update { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line, #e5e5e5); }
 .post .update p { margin: 4px 0 0; overflow-wrap: anywhere; }
 .post .tag { text-transform: uppercase; letter-spacing: 0.04em; font-size: 12px; }
+`;
+
+/** The styles of the subscribe box. They are on the page only when the box is. */
+const SUBSCRIBE_CSS = `
+.subscribe form { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.subscribe input[type=email] { flex: 1 1 220px; min-width: 0; font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); }
+.subscribe button { font: inherit; padding: 8px 16px; border: 1px solid var(--fg); border-radius: 6px; background: var(--fg); color: var(--bg); cursor: pointer; }
+.subscribe .trap { position: absolute; left: -10000px; width: 1px; height: 1px; overflow: hidden; }
+.notice-line { margin: 8px 0 0; font-size: 13px; }
+.answer { padding: 72px 0 24px; } .answer h1 { font-size: clamp(30px, 6vw, 44px); }
+`;
+
+const PUBLIC_CSS_SMALL = `
 @media (max-width: 480px) { main { padding: 20px 16px 40px; } .hero { padding: 48px 0 32px; } .days { gap: 1px; } }
 `;
 
@@ -353,26 +387,147 @@ export function renderPublicPage(s: PublicStatus): string {
 <h2>Current incidents</h2>${open.map(post).join('')}`;
   const incidents = past.length > 0 ? past.map(post).join('')
     : `<div class="card dim">${open.length === 0 ? 'No incidents reported.' : `No resolved incidents in the last ${PAST_INCIDENT_DAYS} days.`}</div>`;
+  // The subscribe box: a plain form, no script. It posts to this listener and nowhere else.
+  const noticeLine = s.notices && Number.isInteger(s.notices.waiting) && s.notices.waiting > 0 ? `
+      <p class="notice-line dim">${esc(noticesSentence(s.notices))}</p>` : '';
+  const subscribe = s.subscribe === true ? `
+<h2>Subscribe</h2>
+    <div class="card subscribe">
+      <div>Get an email when an incident is posted, updated or resolved.</div>
+      <form method="post" action="/subscribe">
+        <label class="vh" for="subscribe-email">Email address</label>
+        <input id="subscribe-email" type="email" name="email" required maxlength="254" autocomplete="email" placeholder="you@example.com">
+        <div class="trap" aria-hidden="true"><label>Leave this field empty <input type="text" name="website" tabindex="-1" autocomplete="off"></label></div>
+        <button type="submit">Subscribe</button>
+      </form>
+      <p class="notice-line dim">We send a confirmation link first. Every email has an unsubscribe link.</p>${noticeLine}
+    </div>` : '';
   const footer = s.page.attribution
     ? `<footer>${LOGO}<div>Open source status page by <a href="${MOLTED_URL}" ${EXT}>molted.email</a>. <a href="${REPO_URL}" ${EXT}>Source on GitHub</a>. This page refreshes every minute.</div></footer>`
     : '<footer class="plain">This page refreshes every minute.</footer>';
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="refresh" content="60"><meta name="robots" content="index, follow"><meta name="referrer" content="no-referrer"><title>${esc(s.overall.text)} · ${esc(s.page.title)}</title><style>${CSS}${PUBLIC_CSS}${accent ? `:root { --accent: ${accent}; }` : ''}</style></head>
+<meta http-equiv="refresh" content="60"><meta name="robots" content="index, follow"><meta name="referrer" content="no-referrer"><title>${esc(s.overall.text)} · ${esc(s.page.title)}</title><style>${CSS}${PUBLIC_CSS}${subscribe ? SUBSCRIBE_CSS : ''}${PUBLIC_CSS_SMALL}${accent ? `:root { --accent: ${accent}; }` : ''}</style></head>
 <body${accent ? ' class="accented"' : ''}><main>
 <nav class="top"><span class="brand"><i class="dot"></i><span>${esc(s.page.title)}</span></span>${link ? `<a class="oss" href="${esc(link.href)}" ${EXT}>${esc(link.host)}</a>` : ''}</nav>
 <section class="hero"><p class="eyebrow mono">Status at ${esc(s.generatedAt.slice(0, 19).replace('T', ' '))} UTC</p><h1 class="display">${esc(s.overall.text)}.</h1>${s.page.description ? `<p class="sub">${esc(s.page.description)}</p>` : ''}</section>${current}${groups}${key}
-<h2>Past incidents</h2>${incidents}
+<h2>Past incidents</h2>${incidents}${subscribe}
 ${footer}
 </main></body></html>`;
 }
 
+const NOTICE_WHY: Record<PublicNotices['reason'], string> = {
+  sending: 'Sending continues now.',
+  hourly_limit: 'Sending continues next hour, because of the hourly sending limit.',
+  daily_limit: 'Sending continues tomorrow, because of the daily sending limit.',
+  delayed: 'Sending is delayed and continues as soon as possible.',
+};
+
+/** "212 email notices about recent updates are still waiting. Sending continues tomorrow, because of the daily sending limit." */
+export function noticesSentence(n: PublicNotices): string {
+  const why = Object.hasOwn(NOTICE_WHY, n.reason) ? NOTICE_WHY[n.reason] : NOTICE_WHY.delayed;
+  const waiting = Number.isInteger(n.waiting) && n.waiting > 0 ? n.waiting : 0;
+  return `${waiting === 1 ? '1 email notice about a recent update is' : `${waiting} email notices about recent updates are`} still waiting. ${why}`;
+}
+
+function smallPage(title: string, heading: string, body: string): string {
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex"><meta name="referrer" content="no-referrer"><title>${esc(title)}</title><style>${CSS}${PUBLIC_CSS}${SUBSCRIBE_CSS}${PUBLIC_CSS_SMALL}</style></head>
+<body><main>
+<section class="answer"><h1 class="display">${esc(heading)}</h1><p class="sub">${esc(body)}</p><p class="sub"><a href="/">Back to the status page</a></p></section>
+</main></body></html>`;
+}
+
+/**
+ * The page after a use of the subscribe box. It is one constant string: no name, no
+ * address and no state goes into it, so two visitors can never get different bytes.
+ */
+export const SUBSCRIBE_ANSWER_PAGE = smallPage('Check your inbox', 'Check your inbox.', 'The link is valid for two days. If no email arrives within a few minutes, look in your spam folder. An address that is already subscribed gets no second email.');
+const SUBSCRIBE_INVALID_PAGE = smallPage('Not an email address', 'That is not an email address.', 'Go back and enter an address such as you@example.com.');
+
 // ---- the listener -------------------------------------------------------------
 
-const HEADERS = {
-  'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer',
-  'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-};
+const csp = (formAction: string) => `default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action ${formAction}; frame-ancestors 'none'`;
+const HEADERS = { 'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer', 'content-security-policy': csp("'none'") };
+
+/** The largest body the subscribe route reads. An address is at most 254 characters. */
+const SUBSCRIBE_BODY_MAX = 2048;
+
+/** What the listener hands to the subscribe handler. `client` is who is asking, for the per client limit. */
+export interface SubscribeRequest {
+  email: unknown;
+  honeypot: unknown;
+  client: string;
+}
+
+function takeSubscribe(req: http.IncomingMessage, res: http.ServerResponse, sub: NonNullable<Parameters<typeof startPublicServer>[0]['subscribe']>): void {
+  let done = false;
+  const end = (status: number, type: string, body: string) => {
+    if (done) return;
+    done = true;
+    // One request per connection here: a refused body is never read, so the connection is not reused.
+    res.writeHead(status, { 'content-type': type, 'cache-control': 'no-store', connection: 'close', ...HEADERS });
+    res.end(body);
+  };
+  const refuse = (status: number, why: string) => end(status, 'text/plain; charset=utf-8', `${why}\n`);
+  const page = (status: number, html: string) => end(status, 'text/html; charset=utf-8', html);
+
+  // Refused before a byte of the body is read: the wrong type, no length, or too long.
+  const type = String(req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase();
+  if (type !== 'application/x-www-form-urlencoded') return refuse(415, 'Unsupported media type.');
+  const declared = Number(req.headers['content-length']);
+  if (req.headers['transfer-encoding'] !== undefined || !Number.isInteger(declared) || declared < 0) return refuse(411, 'Length required.');
+  if (declared > SUBSCRIBE_BODY_MAX) return refuse(413, 'Too large.');
+
+  const chunks: Buffer[] = [];
+  let size = 0;
+  req.on('error', () => refuse(400, 'Bad request.'));
+  req.on('data', (c: Buffer) => {
+    size += c.length;
+    if (size > SUBSCRIBE_BODY_MAX) {
+      refuse(413, 'Too large.');
+      req.destroy();
+    } else {
+      chunks.push(c);
+    }
+  });
+  req.on('end', () => {
+    if (done) return;
+    const raw = Buffer.concat(chunks).toString('latin1');
+    // A urlencoded body is printable ASCII. Anything else is not from the form.
+    if (!/^[\x20-\x7e]*$/.test(raw)) return refuse(400, 'Bad request.');
+    const fields = new URLSearchParams(raw);
+    const emails = fields.getAll('email');
+    if (emails.length !== 1) return refuse(400, 'Bad request.');
+    let result: 'ok' | 'invalid' = 'ok';
+    try {
+      // Two fields are read. Everything else in the body is ignored.
+      result = sub.handle({ email: emails[0], honeypot: fields.get('website') ?? '', client: clientOf(req, sub.trustProxy) });
+    } catch {
+      // Whatever went wrong is not the visitor's to read, and they get the usual answer.
+      result = 'ok';
+    }
+    return result === 'invalid' ? page(400, SUBSCRIBE_INVALID_PAGE) : page(200, SUBSCRIBE_ANSWER_PAGE);
+  });
+}
+
+/**
+ * Who is asking. The socket address, unless the owner said the listener sits behind a proxy
+ * they trust (`PINGER_TRUST_PROXY=1`). Only then is a forwarded header believed:
+ * `CF-Connecting-IP`, then the last entry of `X-Forwarded-For`, which is the one the nearest
+ * proxy added. On a listener that anyone can reach directly these headers are the caller's
+ * own words, and believing them would let one caller pose as many.
+ */
+export function clientOf(req: http.IncomingMessage, trustProxy: boolean): string {
+  const socket = req.socket.remoteAddress ?? 'unknown';
+  if (!trustProxy) return socket;
+  const one = (v: string | string[] | undefined): string => (Array.isArray(v) ? v.at(-1) ?? '' : v ?? '');
+  const plain = (v: string): string | null => (/^[0-9a-fA-F:.]{2,45}$/.test(v) ? v.toLowerCase() : null);
+  return plain(one(req.headers['cf-connecting-ip']).trim())
+    ?? plain((one(req.headers['x-forwarded-for']).split(',').at(-1) ?? '').trim())
+    ?? socket;
+}
 
 /**
  * The public listener. Three routes and nothing else: `/`, `/api/status` and `/healthz`.
@@ -382,7 +537,11 @@ const HEADERS = {
  * The status is built at most once per `cacheMs`: anyone can call this, and it should not
  * be a way to make the database work.
  */
-export async function startPublicServer(opts: { host: string; port: number; status: () => PublicStatus; cacheMs?: number }): Promise<RunningServer> {
+export async function startPublicServer(opts: {
+  host: string; port: number; status: () => PublicStatus; cacheMs?: number;
+  /** The subscribe box. Without it the listener takes no input at all, exactly as before the subscriber slice. */
+  subscribe?: { open: () => boolean; handle: (r: SubscribeRequest) => 'ok' | 'invalid'; trustProxy: boolean };
+}): Promise<RunningServer> {
   const cacheMs = opts.cacheMs ?? 5_000;
   let cached: { at: number; value: PublicStatus } | null = null;
   const current = (): PublicStatus => {
@@ -397,8 +556,16 @@ export async function startPublicServer(opts: { host: string; port: number; stat
       res.end(req.method === 'HEAD' ? undefined : body);
     };
     const text = 'text/plain; charset=utf-8';
-    if (req.method !== 'GET' && req.method !== 'HEAD') return send(405, text, 'Method not allowed.\n', { allow: 'GET, HEAD' });
     const path = (req.url ?? '/').split('?')[0];
+    // The one route that takes input. It exists only while the subscribe box is shown.
+    let boxOpen = false;
+    try {
+      boxOpen = opts.subscribe !== undefined && opts.subscribe.open();
+    } catch {
+      boxOpen = false;
+    }
+    if (req.method === 'POST' && path === '/subscribe' && boxOpen) return takeSubscribe(req, res, opts.subscribe!);
+    if (req.method !== 'GET' && req.method !== 'HEAD') return send(405, text, 'Method not allowed.\n', { allow: 'GET, HEAD' });
     if (path === '/healthz') return send(200, 'application/json', '{"ok":true}');
     if (path !== '/' && path !== '/api/status') return send(404, text, 'Not found.\n');
     let body: string;
@@ -409,7 +576,11 @@ export async function startPublicServer(opts: { host: string; port: number; stat
       // Whatever went wrong is not the public's to read.
       return send(500, text, 'Could not build the status.\n');
     }
-    return send(200, path === '/' ? 'text/html; charset=utf-8' : 'application/json', body, { 'cache-control': 'public, max-age=30' });
+    return send(200, path === '/' ? 'text/html; charset=utf-8' : 'application/json', body, {
+      'cache-control': 'public, max-age=30',
+      // The page may post its one form to this listener, and only while the box is shown.
+      ...(path === '/' && boxOpen ? { 'content-security-policy': csp("'self'") } : {}),
+    });
   });
   server.requestTimeout = 15_000;
   server.headersTimeout = 10_000;

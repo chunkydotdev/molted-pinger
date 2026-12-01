@@ -60,6 +60,8 @@ function model(over: Partial<PublicStatus> = {}, page: Partial<PublicStatus['pag
     overall: { state: 'operational', text: 'All systems operational' },
     groups: [{ name: null, components: [{ name: 'Website', state: 'operational', history: DAYS, uptime: { percent: 97.91, days: 4, daysWithoutData: 1 } }] }],
     incidents: [],
+    subscribe: false,
+    notices: null,
     ...over,
   };
 }
@@ -243,7 +245,7 @@ test('the model has an empty incident list, and exactly the fields on the allowl
     w.set('web', 'up');
     const s = JSON.parse(JSON.stringify(w.build())) as PublicStatus;
     assert.deepEqual(s.incidents, []);
-    assert.deepEqual(Object.keys(s).sort(), ['generatedAt', 'groups', 'incidents', 'overall', 'page']);
+    assert.deepEqual(Object.keys(s).sort(), ['generatedAt', 'groups', 'incidents', 'notices', 'overall', 'page', 'subscribe']);
     assert.deepEqual(Object.keys(s.page).sort(), ['accent', 'attribution', 'description', 'title', 'url']);
     assert.deepEqual(Object.keys(s.overall).sort(), ['state', 'text']);
     for (const g of s.groups) {
@@ -494,7 +496,7 @@ test('the two listeners never serve each other: same paths, different shapes', a
   try {
     const privateJson = (await (await fetch(`${priv.url}/api/status`)).json()) as Record<string, unknown>;
     const publicJson = (await (await fetch(`${pub.url}/api/status`)).json()) as Record<string, unknown>;
-    assert.deepEqual(Object.keys(publicJson).sort(), ['generatedAt', 'groups', 'incidents', 'overall', 'page']);
+    assert.deepEqual(Object.keys(publicJson).sort(), ['generatedAt', 'groups', 'incidents', 'notices', 'overall', 'page', 'subscribe']);
     for (const key of ['checks', 'alerting', 'recentIncidents']) {
       assert.ok(key in privateJson, `the private API has ${key}`);
       assert.ok(!(key in publicJson), `the public API has no ${key}`);

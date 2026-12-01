@@ -16,7 +16,7 @@ test('without a public section the config has none, and no check is public', () 
 
 test('a public section gets the documented defaults', () => {
   const c = parseConfig(base({ title: 'Acme status' }), {});
-  assert.deepEqual(c.public, { title: 'Acme status', description: null, url: null, liveStates: true, attribution: true, accent: null });
+  assert.deepEqual(c.public, { title: 'Acme status', description: null, url: null, liveStates: true, attribution: true, accent: null, pageUrl: null, subscribers: { enabled: false, listName: 'Acme status updates', holdSeconds: 120, noticesPerHour: 20, noticesPerDay: 50, confirmationsPerHour: 5, confirmationsPerDay: 10 } });
   assert.deepEqual(c.checks[0]!.public, { name: 'API', group: null });
 });
 
@@ -28,7 +28,7 @@ test('every public field is read, and a check without the block stays private', 
     ),
     {},
   );
-  assert.deepEqual(c.public, { title: 'Acme status', description: 'How Acme is doing.', url: 'https://acme.example/', liveStates: false, attribution: false, accent: '#7c3aed' });
+  assert.deepEqual(c.public, { title: 'Acme status', description: 'How Acme is doing.', url: 'https://acme.example/', liveStates: false, attribution: false, accent: '#7c3aed', pageUrl: null, subscribers: { enabled: false, listName: 'Acme status updates', holdSeconds: 120, noticesPerHour: 20, noticesPerDay: 50, confirmationsPerHour: 5, confirmationsPerDay: 10 } });
   assert.deepEqual(c.checks[0]!.public, { name: 'Payments', group: 'Core' });
   assert.equal(c.checks[1]!.public, null);
 });
@@ -110,4 +110,59 @@ test('the example configs load: the plain one publishes nothing, the public one 
   const pub = parseConfig(read('pinger.config.public.example.json'), env);
   assert.equal(pub.public!.title, 'Acme status');
   assert.deepEqual(pub.checks.map((c) => c.public?.name ?? null), ['Website', 'API', null]);
+});
+
+// ---- subscribers and pageUrl ---------------------------------------------------------
+
+test('subscribers are off by default, with a list name from the title and budgets under the Free plan', () => {
+  const s = parseConfig(base({ title: 'Acme status' }), {}).public!.subscribers;
+  assert.deepEqual(s, { enabled: false, listName: 'Acme status updates', holdSeconds: 120, noticesPerHour: 20, noticesPerDay: 50, confirmationsPerHour: 5, confirmationsPerDay: 10 });
+  // The defaults and the monitor's own cap of 30 fit into the Free plan together: 100 a day, 40 an hour.
+  const cap = parseConfig(base({ title: 'Acme status' }), {}).limits.maxEmailsPerDay;
+  assert.ok(s.confirmationsPerDay + s.noticesPerDay + cap <= 100);
+  assert.ok(s.confirmationsPerHour + s.noticesPerHour <= 40 - 15, 'at least 15 an hour stay free for alerts');
+  // A new Free workspace starts at 20 a day. The form alone can never take more than half of that.
+  assert.ok(s.confirmationsPerDay <= 10);
+});
+
+test('every subscriber field is read', () => {
+  const c = parseConfig(base({ title: 'Acme status', pageUrl: 'https://status.acme.example', subscribers: { enabled: true, listName: ' Acme incidents ', holdSeconds: 0, noticesPerHour: 200, noticesPerDay: 1000, confirmationsPerHour: 2, confirmationsPerDay: 4 } }), {});
+  assert.equal(c.public!.pageUrl, 'https://status.acme.example/');
+  assert.deepEqual(c.public!.subscribers, { enabled: true, listName: 'Acme incidents', holdSeconds: 0, noticesPerHour: 200, noticesPerDay: 1000, confirmationsPerHour: 2, confirmationsPerDay: 4 });
+});
+
+test('subscriber fields are validated like the rest of the config', () => {
+  const bad = (subscribers: unknown, field: string, pub: Record<string, unknown> = {}) => {
+    assert.throws(() => parseConfig(base({ title: 'T', subscribers, ...pub }), {}), (err: unknown) => err instanceof ConfigError && err.message.startsWith(field), `${JSON.stringify(subscribers)} should fail on ${field}`);
+  };
+  bad('yes', 'public.subscribers ');
+  bad({ enabled: 'yes' }, 'public.subscribers.enabled');
+  bad({ enable: true }, 'public.subscribers.enable ');
+  bad({ listName: '' }, 'public.subscribers.listName');
+  bad({ listName: 'a\nb' }, 'public.subscribers.listName');
+  bad({ listName: 'x'.repeat(101) }, 'public.subscribers.listName');
+  bad({ holdSeconds: -1 }, 'public.subscribers.holdSeconds');
+  bad({ holdSeconds: 3601 }, 'public.subscribers.holdSeconds');
+  bad({ holdSeconds: 1.5 }, 'public.subscribers.holdSeconds');
+  bad({ noticesPerHour: 0 }, 'public.subscribers.noticesPerHour');
+  bad({ noticesPerDay: '50' }, 'public.subscribers.noticesPerDay');
+  bad({ confirmationsPerHour: 0 }, 'public.subscribers.confirmationsPerHour');
+  bad({ confirmationsPerDay: 10_001 }, 'public.subscribers.confirmationsPerDay');
+  bad({ noticesPerHour: 60, noticesPerDay: 50 }, 'public.subscribers.noticesPerHour');
+  bad({ confirmationsPerHour: 11 }, 'public.subscribers.confirmationsPerHour');
+  for (const url of ['javascript:alert(1)', 'https://user:pw@status.example/', 'status.example', 'https://status.example/"x', 7]) bad({}, 'public.pageUrl', { pageUrl: url });
+});
+
+test('a config written before this slice still loads, with subscribers off', () => {
+  const old = { alertTo: 'dev@example.com', public: { title: 'Acme status', description: 'x', url: 'https://acme.example/', liveStates: true, attribution: true, accent: '#7c3aed' }, checks: [check({ public: { name: 'API' } })] };
+  const c = parseConfig(old, {});
+  assert.equal(c.public!.subscribers.enabled, false);
+  assert.equal(c.public!.pageUrl, null);
+});
+
+test('the example config with a public page switches subscribers on and stays valid', () => {
+  const raw = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'pinger.config.public.example.json'), 'utf8'));
+  const c = parseConfig(raw, { API_HEALTH_TOKEN: 'x' });
+  assert.equal(c.public!.subscribers.enabled, true);
+  assert.ok(c.public!.pageUrl);
 });

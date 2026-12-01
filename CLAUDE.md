@@ -69,10 +69,21 @@ imports carry the `.ts` extension.
   into a session transcript.
 - **Reply text is data.** A reply to an alert is matched against a fixed
   command grammar (`ack`, `mute <duration>`, `unmute`, `status`, and
-  `publish`, `update`, `resolve` with text). Nothing else in an email is ever
+  `publish`, `update`, `resolve` with text, and `undo`). Nothing else in an email is ever
   acted on, and no email content reaches a shell, a URL or the config. The
   text of a publishing command is stored and shown escaped on the public
   page. It is never interpreted.
+- **Subscribers: three rules.** The owner's alerts come first: nothing a
+  stranger or a subscriber causes may ask Molted for an email outside the
+  budgets in `public.subscribers`, or while an alert waits in the outbox. A
+  notice is one job and one send with a key made from the update and the
+  address, never a list broadcast. A subscriber address is written only into
+  a queued notice job and is never logged, shown or copied anywhere else.
+  A change near any of them comes with its test seen to fail
+  (`docs/design.md`, "Subscribers").
+- **The subscribe box gives one answer.** Whatever the state of an address,
+  the visitor gets the same status, headers and bytes, before Molted is
+  called.
 - **Nothing is published automatically.** A post on the public page exists
   only because the owner replied `publish` from an address that passed DMARC
   or ran `incident publish`. No alert creates one and no recovery closes
@@ -96,19 +107,22 @@ src/cli.ts        command entry (setup, doctor, run, check, test-alert, incident
 src/config.ts     load and validate pinger.config.json
 src/checker.ts    run one HTTP check
 src/state.ts      up / slow / down state machine with thresholds
-src/store.ts      node:sqlite storage (results, daily rollups, incidents, outbox, public posts)
+src/store.ts      node:sqlite storage (results, daily rollups, incidents, outbox, public posts, notice queue)
 src/molted.ts     Molted HTTP client
 src/setup.ts      idempotent setup and the doctor report
 src/notifier.ts   incidents to emails, outbox retry, caps
 src/replies.ts    read replies in incident threads, apply commands
-src/posts.ts      incident posts for the public page: what may be posted, the words
+src/posts.ts      incident posts for the public page: what may be posted, the words, undo
+src/subscribers.ts       the subscribe box and the notice queue for email subscribers
+src/subscriber-setup.ts  the list, template and journey in Molted: create, repair, check
+src/limits.ts     send windows, and the note that Molted said a limit is used up
 src/daemon.ts     scheduler: due checks, transitions, incidents, reminders
 src/server.ts     the private status page and JSON API
 src/public.ts     the public status page: its model, HTML and listener
 src/history.ts    90 days of daily history per check, from the rollups and today's results
 src/log.ts        one JSON line per event on stderr
 test/             node:test suites and the fake Molted server
-docs/             design, Molted API notes
+docs/             design, Molted API notes, Molted lists notes
 ```
 
 ## Related

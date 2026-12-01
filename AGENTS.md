@@ -321,9 +321,10 @@ Finish with a short summary:
 
 ## Optional. A public status page
 
-Only if the developer asks for a page their own users can read. It is in
-progress: it shows components, their state and the incidents the developer
-posts. It has no email subscribers yet. Tell the developer that.
+Only if the developer asks for a page their own users can read. It shows
+components, their state and the incidents the developer posts. Email
+subscribers are a switch of their own, off by default (see "Email
+subscribers" below).
 
 Add a `public` section to `pinger.config.json` and a `public` block to each
 check that belongs on the page. `pinger.config.public.example.json` shows
@@ -342,7 +343,7 @@ all of it.
 - Ask the developer which checks are public and what to call them. Never
   decide that yourself. A check without a `public` block is never shown.
 - `public.title` is required. Optional: `description`, `url` (the product's
-  site), `accent` (a hex colour such as `#7c3aed`), `liveStates` and
+  site), `pageUrl` (the address of the status page itself), `accent` (a hex colour such as `#7c3aed`), `liveStates` and
   `attribution` (both `true` by default).
 - Everything in the `public` section and in a `public` block is shown to
   anyone. Do not put anything internal there. `${env:NAME}` is not filled in.
@@ -380,6 +381,7 @@ approved. A failing check is not a request to post.
 node src/cli.ts incident publish --check api-health --impact outage --text "Requests to the API are failing. We are looking into it."
 node src/cli.ts incident update POST_ID --status monitoring --text "A fix is out and we are watching it."
 node src/cli.ts incident resolve POST_ID --text "A bad deploy was rolled back."
+node src/cli.ts incident undo POST_ID
 node src/cli.ts incident list --json
 ```
 
@@ -401,8 +403,10 @@ node src/cli.ts incident list --json
 - The commands need no Molted key and no restart. The page shows the post
   within a few seconds. Check with
   `curl -s http://127.0.0.1:8378/api/status`.
-- A post is not edited or deleted afterwards. Read the text back to the
-  developer before you run `publish`.
+- A post is not edited afterwards. `incident undo POST_ID` takes back its
+  newest update, or the whole post when it has only one. With subscribers
+  on, emails that already went out cannot be recalled, so read the text
+  back to the developer before you run `publish`.
 
 Tell the developer:
 
@@ -416,7 +420,52 @@ Tell the developer:
 - that a recovery does not close a post. The recovery email reminds them,
   and the post stays open until they reply `resolve` or you run
   `incident resolve`;
-- that nobody is emailed about a post yet. Subscribers are not built.
+- that nobody is emailed about a post unless email subscribers are switched
+  on (next section).
+
+### Email subscribers
+
+Only if the developer asks for it. It emails strangers on the developer's
+behalf, so it is their decision, not yours.
+
+1. Add to the `public` section: `"pageUrl": "https://status.example.com/"`
+   (the real address of the page, ask for it) and
+   `"subscribers": { "enabled": true }`.
+2. Run `setup` again with the same command as in step 1. It adds a
+   `subscribers` step. `done` means it created a list with double opt-in, a
+   confirmation template and an active journey in the developer's Molted
+   workspace. Re-running is safe.
+3. Restart the monitor and run `doctor`. The steps `subscriber_list`,
+   `subscriber_template`, `subscriber_journey` and
+   `subscriber_journey_active` must be `done`. An error on a journey step
+   means nobody can confirm a subscription. Run `setup` again.
+4. Behind the Cloudflare Tunnel, set `PINGER_TRUST_PROXY=1` in `.env`.
+   Never set it when the public port is reachable without the tunnel.
+5. Verify: `curl -s http://127.0.0.1:8378/api/status` has
+   `"subscribe": true`, and the page has a subscribe box. Do not subscribe
+   an address that is not the developer's own to test it.
+
+Tell the developer, in these words or close to them:
+
+- A visitor subscribes on the page and has to confirm by email. The confirm
+  page and the unsubscribe page are Molted's own and do not look like the
+  status page.
+- Every update they publish is emailed to confirmed subscribers two minutes
+  later. Replying `undo` in that time, or `incident undo POST_ID`, takes it
+  back and nobody is emailed. After that the emails are out.
+- Someone who unsubscribes from a notice gets no mail at all from this
+  Molted workspace any more. Only a person can undo that, in the Molted app.
+- Subscriber mail uses the same Molted allowance as their own alerts. A new
+  Free workspace can send 20 emails a day in its first week, 50 in its
+  second and 100 after that. The defaults send at most 10 confirmation
+  emails and 50 notices a day, which is enough for a few dozen subscribers.
+  With a few hundred, one update takes days to reach everyone and they need
+  a paid Molted plan and higher budgets under `public.subscribers`.
+- In the first two weeks of a Free workspace, set `noticesPerDay` to 5 and
+  then 25, or their own notices can hold back a later alert of the same day.
+- `doctor` and the page say how many notices are waiting and why.
+
+Never raise a budget on your own. Never put an address on the list yourself.
 
 ## Optional. Expose it with a Cloudflare Tunnel
 
@@ -467,4 +516,7 @@ working unless you or the developer opened the hostname.
 | An alert arrived but replies do nothing | The reply must come from `alertTo`, with the command as its first line. Replies are read once a minute |
 | A `publish` reply gets no answer, while `ack` works | Publishing needs a DMARC pass for the developer's mail, as reported by Molted. The log line `reply_ignored` says why. Post with `incident publish` instead |
 | A `publish` reply is answered with "Nothing was posted" | The answer says why. Usually the check has no `public` block, or the config has no `public` section |
+| `doctor` shows `subscribers` or a `subscriber_...` step as `error` | Run `setup` again. It creates or repairs the list, the confirmation template and the journey. If it says a list of that name exists without double opt-in, ask the developer for another `public.subscribers.listName` |
+| `doctor` shows `notices` as `warning` | Notices are waiting for the next hour or day. They go out on their own. Tell the developer the number and the reason from the message |
+| The public page has no subscribe box | `public.subscribers.enabled` is not `true`, or `setup` has not run since it was set. The monitor needs a restart after a config change |
 | `incident publish` exits 1 with `already_open` | That monitor incident already has an open post. The message names its id. Use `incident update` or `incident resolve` |
