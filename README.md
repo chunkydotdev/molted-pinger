@@ -20,8 +20,9 @@ Your coding agent can set it up for you. You click one link in an email.
   reminds you and closes with the total duration.
 - Reply commands in that thread: `ack`, `mute 2h`, `unmute`, `status`.
 - A status page and a JSON API on your own machine, with uptime and typical
-  response time per check, recent incidents, and a warning when a check has
-  stopped producing results.
+  response time per check, uptime over 30 and 90 days once there is that
+  much history, recent incidents, and a warning when a check has stopped
+  producing results.
 - Optional, and in progress: a public status page for your product, on its
   own port, showing only the checks you mark as public.
 - One Node process and one SQLite file. No dependencies to install, no build.
@@ -147,8 +148,8 @@ Environment variables:
 The page described so far is yours and sits behind a password. A second page
 can be shown to your users, for example on `status.example.com`. This is the
 first part of it. **Incident posts and email subscribers are not built yet.**
-Today the page shows your components and their state, and its incident list
-is always empty.
+Today the page shows your components, their state and 90 days of history, and
+its incident list is always empty.
 
 Switch it on with a `public` section, and mark the checks that belong on it:
 
@@ -169,9 +170,9 @@ serves `http://127.0.0.1:8378`.
 
 - **Only what you mark is shown.** A check without a `public` block never
   appears. For the others the page shows the public name, the group, one of
-  operational, degraded, outage or unknown, and a strip of recent results.
-  Never a URL, an error, a response time, a header, your address or anything
-  about alerting. A test plants all of those and fails if one reaches the
+  operational, degraded, outage or unknown, 90 daily bars and an uptime
+  figure. Never a URL, an error, a response time, a header, your address or
+  anything about alerting. A test plants all of those and fails if one reaches the
   page (`docs/design.md`, "The leak guard", says what it does not cover).
 - **The state is live.** A failing check shows as an outage on the public
   page as soon as the monitor sees it, before you have said anything. Set
@@ -179,6 +180,24 @@ serves `http://127.0.0.1:8378`.
   then reads operational, and it stays that way until incident posts exist.
 - **Unknown means unknown.** A component with no fresh result is shown as
   unknown, never as operational.
+- **90 days of history, one bar per day (UTC).** Green is a day with no
+  failed check, amber a day with slow answers, light red a day with a few
+  failures, red a day on which fewer than 95% of the checks passed. Hover or
+  tap a bar for the date, the percentage and the number of failures. The
+  uptime figure under the bars always says what it covers, for example
+  "99.95% uptime over 23 days of data, 2 days without data".
+- **History starts on the day the monitor first ran.** Days before that, and
+  days on which the monitor was off, are short grey bars that read "no
+  data". They are never shown as up and never counted in the uptime figure.
+  A day the monitor ran for only part of is a shorter bar marked "partial
+  data". A component with no data shows no percentage at all.
+- **History belongs to the check `id`.** Rename an `id` and that component
+  starts a new history. Remove a check and its history is kept until it is
+  90 days old, so it is still there if the check comes back under the same
+  `id`.
+- **Response times are not published.** The daily history on the public page
+  and in its JSON has no response time. `liveStates: false` hides the bars
+  and the figure along with the live state.
 - **No password.** The public page has none, on any address, because it has
   nothing private to show. It is a separate listener with three routes: `/`,
   `/api/status` and `/healthz`. The private page keeps its password rule.
@@ -307,10 +326,10 @@ needs no host port, and plain `docker compose up -d` stays as it was.
 
 - **Not a hosted service.** It runs where you run it. If that machine is
   down, nothing alerts you. Run it somewhere other than the thing it watches.
-- **Not an uptime SLA tool.** One location, one process, no history beyond a
-  week of results. The public status page has no incident posts and no
-  subscribers yet. The uptime figures on the page
-  are what this one monitor saw, nothing more.
+- **Not an uptime SLA tool.** One location, one process. Single results are
+  kept for a week and a daily summary for 90 days. The public status page
+  has no incident posts and no subscribers yet. The uptime figures on the
+  pages are what this one monitor saw, nothing more.
 - **Not a pager.** It sends email, to one address. No SMS, no on-call
   rotation, no escalation to a second person.
 - **Not a general check runner.** HTTP and HTTPS only in v1. No TCP, DNS,
@@ -325,6 +344,7 @@ needs no host port, and plain `docker compose up -d` stays as it was.
 npm install          # typescript and @types/node, nothing else
 npm test             # node:test, no network, against the fake Molted server
 npm run typecheck
+node test/preview-public.ts > /tmp/pinger-public.html   # the public page with 90 days of sample history, to open in a browser
 ```
 
 How to contribute is in `CONTRIBUTING.md`. Rules for contributors and agents are in `CLAUDE.md`. The design is in

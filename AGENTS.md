@@ -359,7 +359,11 @@ curl -s http://127.0.0.1:8378/api/status
 
 The answer has `overall`, `groups` and an empty `incidents` list, and names
 only the public components. A component reads `unknown` until its first
-result is in. With Docker the same port is published on `127.0.0.1:8378` of
+result is in. Each component has a `history` of 90 days. On a new install
+every day but today is `no_data` and that is correct: history starts on the
+day the monitor first ran, and a check's history follows its `id`, so do not
+rename an `id` without telling the developer that the history starts over.
+With Docker the same port is published on `127.0.0.1:8378` of
 the host. To put it on the internet, add a hostname to the tunnel below with
 the service `http://pinger:8378`. Never use 8377 for a public hostname: that
 is the private page.

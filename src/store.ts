@@ -1,4 +1,4 @@
-// SQLite storage through node:sqlite. Times are epoch milliseconds.
+// SQLite storage through node:sqlite. Times are epoch milliseconds, days are UTC days.
 // Nothing resolved from the environment is ever written here.
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
@@ -61,6 +61,43 @@ export interface OutboxItem {
   requestId: string | null;
 }
 
+/** What one check did in one stretch of time. The numbers a daily rollup is made of. */
+export interface DayStats {
+  results: number;
+  fails: number;
+  slow: number;
+  /** Median latency of the answers that came back as expected (ok or slow). Null when there were none. */
+  medianMs: number | null;
+  firstAt: number;
+  lastAt: number;
+  /** How many different UTC hours hold at least one result. 24 on a day the monitor ran throughout. */
+  hours: number;
+}
+
+/** One closed UTC day of one check. A day without results has no row. */
+export interface DailyRollup extends DayStats {
+  checkId: string;
+  /** The UTC day as `YYYY-MM-DD`. */
+  day: string;
+}
+
+export const DAY_MS = 86_400_000;
+/** How many days of history are kept and shown: today and the 89 days before it. */
+export const HISTORY_DAYS = 90;
+
+/** The UTC day a time falls on, as `YYYY-MM-DD`. The SQL below names days the same way. */
+export function utcDay(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+/** Midnight UTC at the start of a day. */
+export function dayStartMs(day: string): number {
+  return Date.parse(`${day}T00:00:00.000Z`);
+}
+
+/** The day of a result row, in SQL. Must agree with `utcDay`. */
+const SQL_DAY = "strftime('%Y-%m-%d', results.at / 1000, 'unixepoch')";
+
 type Row = Record<string, unknown>;
 
 const SCHEMA = `
@@ -88,6 +125,11 @@ CREATE TABLE IF NOT EXISTS outbox (
 CREATE INDEX IF NOT EXISTS outbox_status ON outbox(status, id);
 CREATE TABLE IF NOT EXISTS processed_messages (message_id TEXT PRIMARY KEY, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS daily_rollups (
+  check_id TEXT NOT NULL, day TEXT NOT NULL, results INTEGER NOT NULL CHECK (results > 0), fails INTEGER NOT NULL, slow INTEGER NOT NULL,
+  median_ms INTEGER, first_at INTEGER NOT NULL, last_at INTEGER NOT NULL, hours INTEGER NOT NULL,
+  PRIMARY KEY (check_id, day)
+);
 `;
 
 const INCIDENT_COLUMNS: Record<string, string> = {
@@ -198,8 +240,84 @@ export class Store {
     return { total, fails, oldestAt: r.oldest === null || r.oldest === undefined ? null : Number(r.oldest), typicalMs };
   }
 
+  /**
+   * Deletes old raw results, but only those whose day already has its rollup. A closed day
+   * that was never rolled up keeps its results however old they are, so the order in which
+   * a caller rolls up and prunes cannot lose a day.
+   */
   pruneResults(olderThan: number): void {
-    this.db.prepare('DELETE FROM results WHERE at < ?').run(olderThan);
+    this.db.prepare(`DELETE FROM results WHERE at < ? AND EXISTS (SELECT 1 FROM daily_rollups d WHERE d.check_id = results.check_id AND d.day = ${SQL_DAY})`).run(olderThan);
+  }
+
+  // ---- daily rollups --------------------------------------------------------
+
+  /** What a check did from `from` up to, not including, `to`. Null when it has no result there. */
+  statsBetween(checkId: string, from: number, to: number): DayStats | null {
+    const r = this.db.prepare(
+      `SELECT COUNT(*) AS total, COALESCE(SUM(result = 'fail'), 0) AS fails, COALESCE(SUM(result = 'slow'), 0) AS slow,
+         MIN(at) AS first_at, MAX(at) AS last_at, COUNT(DISTINCT at / 3600000) AS hours
+       FROM results WHERE check_id = ? AND at >= ? AND at < ?`,
+    ).get(checkId, from, to) as Row;
+    const results = Number(r.total);
+    if (results === 0) return null;
+    const fails = Number(r.fails);
+    const good = results - fails;
+    let medianMs: number | null = null;
+    if (good > 0) {
+      const m = this.db.prepare("SELECT latency_ms FROM results WHERE check_id = ? AND at >= ? AND at < ? AND result != 'fail' ORDER BY latency_ms LIMIT 1 OFFSET ?").get(checkId, from, to, Math.floor((good - 1) / 2)) as Row | undefined;
+      medianMs = m ? Number(m.latency_ms) : null;
+    }
+    return { results, fails, slow: Number(r.slow), medianMs, firstAt: Number(r.first_at), lastAt: Number(r.last_at), hours: Number(r.hours) };
+  }
+
+  /**
+   * Writes a rollup for every closed UTC day that has raw results and no row yet, for every
+   * check id in the results, whether or not the config still names it. Returns how many rows
+   * it wrote. An existing row is never rewritten: a closed day gets no new results, and its
+   * raw results may be half pruned by now, so the first rollup is the true one.
+   */
+  rollupClosedDays(now: number): number {
+    const todayStart = dayStartMs(utcDay(now));
+    const missing = this.db.prepare(
+      `SELECT DISTINCT check_id, ${SQL_DAY} AS day FROM results
+       WHERE at < ? AND NOT EXISTS (SELECT 1 FROM daily_rollups d WHERE d.check_id = results.check_id AND d.day = ${SQL_DAY})`,
+    ).all(todayStart) as Row[];
+    if (missing.length === 0) return 0;
+    const insert = this.db.prepare(
+      `INSERT INTO daily_rollups(check_id, day, results, fails, slow, median_ms, first_at, last_at, hours) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(check_id, day) DO NOTHING`,
+    );
+    let written = 0;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const m of missing) {
+        const checkId = m.check_id as string;
+        const day = m.day as string;
+        const start = dayStartMs(day);
+        const s = this.statsBetween(checkId, start, start + DAY_MS);
+        if (!s) continue;
+        written += Number(insert.run(checkId, day, s.results, s.fails, s.slow, s.medianMs, s.firstAt, s.lastAt, s.hours).changes);
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+    return written;
+  }
+
+  /** The rollups of one check from `fromDay` to `toDay`, both included, oldest first. */
+  dailyRollups(checkId: string, fromDay: string, toDay: string): DailyRollup[] {
+    const rows = this.db.prepare('SELECT * FROM daily_rollups WHERE check_id = ? AND day >= ? AND day <= ? ORDER BY day').all(checkId, fromDay, toDay) as Row[];
+    return rows.map((r) => ({
+      checkId: r.check_id as string, day: r.day as string, results: Number(r.results), fails: Number(r.fails), slow: Number(r.slow),
+      medianMs: r.median_ms === null || r.median_ms === undefined ? null : Number(r.median_ms), firstAt: Number(r.first_at), lastAt: Number(r.last_at), hours: Number(r.hours),
+    }));
+  }
+
+  /** Deletes rollups of days before `beforeDay`. */
+  pruneRollups(beforeDay: string): void {
+    this.db.prepare('DELETE FROM daily_rollups WHERE day < ?').run(beforeDay);
   }
 
   // ---- incidents ------------------------------------------------------------

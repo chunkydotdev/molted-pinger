@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-11-28
+Last updated: 2026-12-01
 
 ## Where it stands
 
@@ -17,11 +17,27 @@ Last updated: 2026-11-28
 - **Public status page, first slice (2026-12-01, #14):** built. A `public`
   config section, a public model built from an allowlist, a public listener
   on its own port (`PINGER_PUBLIC_PORT`, default 8378), the page and its
-  JSON. Incident posts, publishing by reply, subscribers, 90 days of history
-  and a logo are NOT built (#15 to #18): the incident list on the page is
-  always empty. Tested against local servers only, 215 tests in all. The
-  leak guard (`test/public-leak.test.ts`) was seen to fail twice, and
-  `docs/design.md` says what it does not cover.
+  JSON. Incident posts, publishing by reply, subscribers and a logo are NOT
+  built (#15, #16, #18): the incident list on the page is always empty.
+  Tested against local servers only. The leak guard
+  (`test/public-leak.test.ts`) was seen to fail twice, and `docs/design.md`
+  says what it does not cover.
+- **Daily rollups and 90 days of history (2026-12-01, #17):** built. One row
+  per check and UTC day in a new `daily_rollups` table, written at start and
+  when a day closes, kept 90 days. Raw results stay 7 days and are pruned
+  only after their day is rolled up. The public page shows 90 daily bars and
+  an uptime figure per component, the public JSON carries the same days,
+  and the private page has 30 and 90 day figures. A day without results is
+  "no data", never up. An existing database gets the table on the next
+  start and its stored week is rolled up then. 249 tests in all. Both
+  load-bearing rules and the new leak guard plants were broken on purpose
+  and seen to fail (`docs/design.md`, "History and rollups").
+- **Not verified for the history:** no install has run across a real midnight
+  or for 90 real days. Every test moves a clock by hand. The width of the 90
+  bars was measured once in headless Chrome at 320, 390 and 820 pixels, on
+  one machine, with the sample page. No screen reader was used on the bars.
+  The upgrade of an existing database was tested against a copy of the old
+  schema, not against a database from a running install.
 - **Not verified for the public page:** nobody has run it behind a real
   hostname or a Cloudflare Tunnel. The compose file was validated with
   `docker compose config` and dummy values, the containers were not

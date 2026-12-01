@@ -390,24 +390,30 @@ test('a database made before rollups existed gets the table on start, loses noth
   const h = await harness();
   try {
     h.store.close();
-    // Replace the fresh database with one written by the schema as it was before this table.
-    for (const suffix of ['', '-wal', '-shm']) rmSync(h.dbPath + suffix, { force: true });
-    const old = new DatabaseSync(h.dbPath);
-    old.exec('PRAGMA journal_mode = WAL;');
-    old.exec(OLD_SCHEMA);
-    const add = old.prepare('INSERT INTO results(check_id, at, result, latency_ms, reason) VALUES (?, ?, ?, ?, ?)');
-    for (const n of [6, 5, 4, 3, 2, 1]) {
-      for (let i = 0; i < 24; i++) add.run('api', dayStartMs(ago(n)) + i * HOUR + 5 * MIN, n === 4 && i < 6 ? 'fail' : 'ok', 40, 'status 200');
+    let before: string[] = [];
+    try {
+      // Replace the fresh database with one written by the schema as it was before this table.
+      for (const suffix of ['', '-wal', '-shm']) rmSync(h.dbPath + suffix, { force: true });
+      const old = new DatabaseSync(h.dbPath);
+      try {
+        old.exec('PRAGMA journal_mode = WAL;');
+        old.exec(OLD_SCHEMA);
+        const add = old.prepare('INSERT INTO results(check_id, at, result, latency_ms, reason) VALUES (?, ?, ?, ?, ?)');
+        for (const n of [6, 5, 4, 3, 2, 1]) {
+          for (let i = 0; i < 24; i++) add.run('api', dayStartMs(ago(n)) + i * HOUR + 5 * MIN, n === 4 && i < 6 ? 'fail' : 'ok', 40, 'status 200');
+        }
+        add.run('api', T0 - MIN, 'ok', 40, 'status 200');
+        old.prepare("INSERT INTO check_state(check_id, status, fail_streak, slow_streak, ok_streak, updated_at) VALUES ('api', 'up', 0, 0, 7, ?)").run(T0);
+        old.prepare("INSERT INTO incidents(ref, check_id, kind, subject, opened_at, closed_at) VALUES ('abc123', 'api', 'down', '[down] API health #abc123', ?, ?)").run(T0 - 4 * DAY_MS, T0 - 4 * DAY_MS + HOUR);
+        old.prepare("INSERT INTO meta(key, value) VALUES ('daemon_started_at', ?)").run(String(T0 - 6 * DAY_MS));
+        before = (old.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map((t) => t.name);
+      } finally { old.close(); }
+    } finally {
+      // `restart` closes the store it holds and opens the file again, as a new process would.
+      h.store = new Store(':memory:');
+      h.restart();
     }
-    add.run('api', T0 - MIN, 'ok', 40, 'status 200');
-    old.prepare("INSERT INTO check_state(check_id, status, fail_streak, slow_streak, ok_streak, updated_at) VALUES ('api', 'up', 0, 0, 7, ?)").run(T0);
-    old.prepare("INSERT INTO incidents(ref, check_id, kind, subject, opened_at, closed_at) VALUES ('abc123', 'api', 'down', '[down] API health #abc123', ?, ?)").run(T0 - 4 * DAY_MS, T0 - 4 * DAY_MS + HOUR);
-    old.prepare("INSERT INTO meta(key, value) VALUES ('daemon_started_at', ?)").run(String(T0 - 6 * DAY_MS));
-    const tables = () => (old.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map((t) => t.name);
-    assert.ok(!tables().includes('daily_rollups'), 'the old database really has no rollup table');
-    old.close();
-
-    h.restart();
+    assert.ok(before.includes('results') && !before.includes('daily_rollups'), 'the old database really has no rollup table');
     h.monitor.maintain();
     assert.deepEqual(h.store.dailyRollups('api', ago(89), TODAY).map((r) => [r.day, r.results, r.fails]),
       [[ago(6), 24, 0], [ago(5), 24, 0], [ago(4), 24, 6], [ago(3), 24, 0], [ago(2), 24, 0], [ago(1), 24, 0]]);
@@ -418,4 +424,16 @@ test('a database made before rollups existed gets the table on start, loses noth
     const days = checkHistory(h.store, CHECK, h.clock.now()).slice(-7).map((d) => d.state);
     assert.deepEqual(days, ['operational', 'operational', 'major_outage', 'operational', 'operational', 'operational', 'operational']);
   } finally { await h.cleanup(); }
+});
+
+test('the table itself refuses a day with no results, so an empty row can never stand for a day', () => {
+  const w = world();
+  try {
+    const db = new DatabaseSync(w.dbPath);
+    try {
+      const insert = db.prepare('INSERT INTO daily_rollups(check_id, day, results, fails, slow, median_ms, first_at, last_at, hours) VALUES (?, ?, ?, 0, 0, NULL, 0, 0, 0)');
+      assert.throws(() => insert.run('api', ago(1), 0), /CHECK constraint/);
+      insert.run('api', ago(1), 1);
+    } finally { db.close(); }
+  } finally { w.cleanup(); }
 });

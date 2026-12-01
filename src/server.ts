@@ -4,6 +4,7 @@ import http from 'node:http';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import type { CheckConfig, Config } from './config.ts';
+import { checkHistory, coverageText, uptimeOver, type LongUptime } from './history.ts';
 import { alertingHealth, type AlertingHealth } from './notifier.ts';
 import type { Store } from './store.ts';
 
@@ -37,7 +38,8 @@ export interface StatusReport {
     /** No result for several intervals: the state above is old news and the monitor may have stopped. */
     stale: boolean;
     staleMinutes: number | null;
-    uptime: { day: UptimeFigure | null; week: UptimeFigure | null };
+    /** `month` and `quarter` are the last 30 and 90 UTC days, from the daily rollups and today's results. */
+    uptime: { day: UptimeFigure | null; week: UptimeFigure | null; month: LongUptime | null; quarter: LongUptime | null };
   }>;
   incidents: Array<{ ref: string; checkId: string; checkName: string; kind: string; openedAt: string; acknowledged: boolean }>;
   /** Closed in the last 7 days, newest first, ten at most. */
@@ -104,12 +106,13 @@ export function buildStatus(opts: { config: Config; store: Store; now: number })
           coveredHours: Math.round(((now - r.oldestAt) / HOUR_MS) * 100) / 100,
         };
       };
+      const days = checkHistory(store, c, now);
       return {
         id: c.id, name: c.name, url: c.displayUrl, status: s.status, lastResult: last?.result ?? null, lastLatencyMs: last?.latencyMs ?? null,
         lastReason: last?.reason ?? null, lastCheckedAt: iso(last?.at ?? null), mutedUntil: s.mutedUntil !== null && s.mutedUntil > now ? iso(s.mutedUntil) : null,
         history: recent.map((r) => r.result).reverse(),
         stale, staleMinutes: stale ? Math.floor((now - reference) / 60_000) : null,
-        uptime: { day: figure(DAY_MS), week: figure(WEEK_MS) },
+        uptime: { day: figure(DAY_MS), week: figure(WEEK_MS), month: uptimeOver(days.slice(-30)), quarter: uptimeOver(days) },
       };
     }),
     incidents: store.openIncidents().map((i) => ({
@@ -205,12 +208,19 @@ function uptimePart(f: UptimeFigure, windowHours: number, full: string): string 
   return `${percentText(f.percent)}% up${f.typicalMs === null ? '' : `, ${f.typicalMs} ms typical`} ${covered}`;
 }
 
-function uptimeLine(u: { day: UptimeFigure | null; week: UptimeFigure | null }): string {
-  if (!u.day && !u.week) return '';
+function uptimeLine(u: StatusReport['checks'][number]['uptime']): string {
+  if (!u.day && !u.week && !u.month && !u.quarter) return '';
   const parts: string[] = [];
   if (u.day) parts.push(uptimePart(u.day, 24, 'in the last 24 hours'));
   // The week figure only when it holds more than the day figure already shows.
   if (u.week && (!u.day || u.week.results > u.day.results)) parts.push(uptimePart(u.week, 168, 'in the last 7 days'));
+  // The same rule for the long figures: each one only when it holds more than the one before.
+  let shown = Math.max(u.day?.results ?? 0, u.week?.results ?? 0);
+  for (const [long, windowDays] of [[u.month, 30], [u.quarter, 90]] as const) {
+    if (!long || long.results <= shown) continue;
+    parts.push(`${percentText(long.percent)}% up ${coverageText(long, windowDays)}`);
+    shown = long.results;
+  }
   return `<div class="dim mono">${parts.map(esc).join(' &middot; ')}</div>`;
 }
 

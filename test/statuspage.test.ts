@@ -186,7 +186,8 @@ test('a long figure is left out when it would only repeat a shorter one, and abs
     const s = buildStatus({ config: w.config, store: w.store, now: T0 });
     assert.equal(s.checks[0]!.uptime.month!.days, 3);
     const html = renderPage(s);
-    assert.doesNotMatch(html, /days of data/, 'three days old: the 7 day figure already says it all');
+    assert.equal((html.match(/over 3 days of data/g) ?? []).length, 1, 'three days old: the 7 day figure already says it all, once');
+    assert.doesNotMatch(html, /% up over/, 'a long figure has no typical time, and none is shown here');
     assert.match(html, /100% up/);
   } finally { w.cleanup(); }
 });

@@ -192,6 +192,8 @@ async function cmdRun(): Promise<number> {
   const monitor = new Monitor({ config, store, notifier });
   const poller = new ReplyPoller({ config, store, molted, notifier });
   monitor.closeOrphans();
+  // Before any page is served: roll up the days that closed while nothing was running.
+  monitor.maintain();
 
   store.setMeta(STARTED_KEY, Date.now());
   const server = await startServer({ host, port, password, status: () => buildStatus({ config, store, now: Date.now() }) });
