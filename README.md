@@ -335,9 +335,14 @@ What you have to know:
   paid Molted plan and higher `noticesPerHour` and `noticesPerDay`. Keep
   the sum of both daily budgets and `limits.maxEmailsPerDay` under what
   your plan allows in a day.
-- **In the first two weeks of a Free workspace, lower `noticesPerDay`** (to
-  5, then 25). Otherwise your own notices can use up the day and a later
-  alert waits until midnight UTC.
+- **The last sends of every hour, day and month are kept for your own
+  alerts.** Before it sends notices or asks for a confirmation email, the
+  pinger reads from Molted what the workspace may still send, and stops
+  while fewer than 5 would be left for the hour, 10 for the day or 20 for
+  the month. So in the first week of a Free workspace, at 20 a day, ten go
+  to subscribers and ten stay free. When Molted cannot say what is left,
+  no subscriber mail goes out until it can, and the page and `doctor` say
+  so in words of their own. Alerts are never held back by this.
 - **The form is limited** per address (one try a day), per visitor (5 an
   hour) and by the confirmation budget. A visitor turned away by a limit
   still sees "Check your inbox" and gets no email.
@@ -356,6 +361,7 @@ What you have to know:
 | `holdSeconds` | 120 | 0 to 3600 |
 | `noticesPerHour`, `noticesPerDay` | 20, 50 | Notices the pinger sends per UTC hour and day |
 | `confirmationsPerHour`, `confirmationsPerDay` | 5, 10 | Uses of the subscribe box that may reach Molted |
+| `alertReserveHour`, `alertReserveDay`, `alertReserveMonth` | 5, 10, 20 | Sends that stay free for your alerts, of what Molted says is left |
 
 ## Commands
 
@@ -444,7 +450,11 @@ thread. Anything else in a reply is ignored.
   has to report that your mail provider's DMARC check for the message came
   out as `pass`. A missing result is a refusal, not a maybe. If your replies
   are refused for this, your address's domain does not pass DMARC at Molted:
-  post from the command line instead.
+  post from the command line instead. The pinger tells you so once per
+  incident, in the alert thread: the reply could not be verified, nothing
+  was posted, and which `incident` command does the same. It never repeats
+  what the refused reply said, never answers anyone but `alertTo`, and
+  stays silent for every later refused reply of that incident.
 - **The Molted key** is in `data/credentials.json` (mode 0600, gitignored).
   It is an admin key for a workspace that only this monitor uses. Do not
   reuse a key from a workspace that holds other mail.

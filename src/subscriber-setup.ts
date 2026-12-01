@@ -10,6 +10,7 @@
 // subscribes gets nothing and cannot confirm, so a missing or inactive journey is an error.
 // See docs/molted-lists-notes.md for every fact used here.
 import type { Config } from './config.ts';
+import type { SendBudget } from './molted.ts';
 import { MoltedError, type JourneyInfo, type ListInfo, type MoltedClient, type TemplateInfo } from './molted.ts';
 import type { Step } from './setup.ts';
 import type { Store } from './store.ts';
@@ -176,13 +177,16 @@ export async function checkSubscriberSetup(client: MoltedClient | null, config: 
     return { steps: [{ id: 'subscribers', status: 'error', owner: 'agent', why: 'Subscribers are switched on in the config, but setup has not created the list, the confirmation template and the journey yet. The page shows no subscribe box.', do: RERUN }], report: null };
   }
   const notices = noticeHealth(store, config, now);
+  const reserved = notices.reason === 'hourly_reserve' || notices.reason === 'daily_reserve' || notices.reason === 'monthly_reserve';
   const queue: Step = notices.waiting === 0 || notices.reason === 'sending'
     ? { id: 'notices', status: 'done', owner: 'agent', why: notices.why }
+    : reserved ? { id: 'notices', status: 'warning', owner: 'agent', why: notices.why, do: 'Nothing, if your alerts should keep that room. To let more notices out, lower public.subscribers.alertReserveHour, alertReserveDay or alertReserveMonth, or move the workspace to a Molted plan with a larger allowance.' }
+    : notices.reason === 'budget_unreadable' ? { id: 'notices', status: 'warning', owner: 'agent', why: notices.why, do: 'Run doctor again in a few minutes and look at the send_budget step. The notices go out on their own once Molted answers.' }
     : { id: 'notices', status: 'warning', owner: 'agent', why: notices.why, do: 'Waiting notices go out on their own. Raise the budgets under public.subscribers only if your Molted plan has the room for them and for your own alerts.' };
   const refused = notices.confirmationsRefusedToday;
   const form: Step = refused === 0
     ? { id: 'subscribe_box', status: 'done', owner: 'agent', why: `${notices.confirmationsToday} of ${config.public!.subscribers.confirmationsPerDay} subscribe attempts reached Molted today.` }
-    : { id: 'subscribe_box', status: 'warning', owner: 'agent', why: `${refused} subscribe attempt${refused === 1 ? ' was' : 's were'} turned away today because the confirmation budget or a Molted limit was used up. Those visitors were told to check their inbox and got no email.`, do: 'If these are real people, raise public.subscribers.confirmationsPerHour and confirmationsPerDay within what your Molted plan allows. If not, the budget did its job.' };
+    : { id: 'subscribe_box', status: 'warning', owner: 'agent', why: `${refused} subscribe attempt${refused === 1 ? ' was' : 's were'} turned away today because the confirmation budget or a Molted limit was used up, the reserve for your own alerts was reached, or Molted's send budget could not be read. Those visitors were told to check their inbox and got no email.`, do: 'If these are real people, raise public.subscribers.confirmationsPerHour and confirmationsPerDay within what your Molted plan allows. If not, the budget did its job.' };
   if (!client) return { steps: [queue, form], report: { active: null, pending: null, notices } };
 
   const steps: Step[] = [];
@@ -221,5 +225,31 @@ export async function checkSubscriberSetup(client: MoltedClient | null, config: 
   } catch (err) {
     steps.push({ id: 'subscriber_list', status: 'error', owner: 'agent', why: `Molted could not be asked about the subscriber list. ${describe(err)}`, do: 'Try again in a minute.' });
   }
-  return { steps: [...steps, queue, form], report: { active, pending, notices } };
+  return { steps: [...steps, await budgetStep(client, config), queue, form], report: { active, pending, notices } };
+}
+
+/**
+ * `doctor` asks Molted for the send budget itself, so the report shows the real numbers
+ * beside the reserve, and shows an error when they cannot be read. The two never look alike.
+ */
+async function budgetStep(client: MoltedClient, config: Config): Promise<Step> {
+  const sub = config.public!.subscribers;
+  let budget: SendBudget;
+  try {
+    budget = await client.getBudget();
+  } catch (err) {
+    return {
+      id: 'send_budget', status: 'error', owner: 'agent',
+      why: `Molted's send budget could not be read. ${describe(err)} While that lasts the pinger sends no notice and asks for no confirmation email, because it cannot tell how much room your own alerts have left. Alerts are not held back.`,
+      do: 'Run doctor again in a minute. If it stays this way, check that the key may call GET /v1/agent/budget.',
+    };
+  }
+  const left = (n: number | null) => (n === null ? 'no limit' : `${n} send${n === 1 ? '' : 's'} left`);
+  const tight = (n: number | null, reserve: number) => n !== null && n <= reserve;
+  const held = tight(budget.hourly.remaining, sub.alertReserveHour) || tight(budget.daily.remaining, sub.alertReserveDay) || tight(budget.monthly.remaining, sub.alertReserveMonth);
+  const why = `Molted reports ${left(budget.hourly.remaining)} this hour, ${left(budget.daily.remaining)} today and ${left(budget.monthly.remaining)} this month. `
+    + `Notices and confirmation emails stop while fewer than ${sub.alertReserveHour}, ${sub.alertReserveDay} and ${sub.alertReserveMonth} would be left, so that much stays free for your own alerts.`;
+  return held
+    ? { id: 'send_budget', status: 'warning', owner: 'agent', why: `${why} Right now the reserve holds subscriber email back.`, do: 'Nothing, if your alerts should keep that room. It lifts with the next hour, day or month, whichever is short.' }
+    : { id: 'send_budget', status: 'done', owner: 'agent', why };
 }

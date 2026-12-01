@@ -15,7 +15,10 @@
       "noticesPerHour": 20,
       "noticesPerDay": 50,
       "confirmationsPerHour": 5,
-      "confirmationsPerDay": 10
+      "confirmationsPerDay": 10,
+      "alertReserveHour": 5,
+      "alertReserveDay": 10,
+      "alertReserveMonth": 20
     }
   },
   "checks": [

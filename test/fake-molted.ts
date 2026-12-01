@@ -232,7 +232,15 @@ export class FakeMolted {
    */
   hourlyLimit: number | null = null;
   dailyLimit: number | null = null;
+  /** Per UTC calendar month, counted like the other two. */
+  monthlyLimit: number | null = null;
   private sentIn = new Map<string, number>();
+  /** Next N budget reads answer 503. */
+  failBudget = 0;
+  /** The budget route does not exist: every read answers 404. */
+  budgetMissing = false;
+  /** When set, the budget read answers 200 with exactly this body. For shapes the pinger must not trust. */
+  budgetBody: unknown = undefined;
   /** The template needs a person's approval before a version is live. */
   templateApprovalRequired = false;
   /** While true, subscribe calls get no answer until `releaseSubscribes()`. For showing that nobody waits on them. */
@@ -246,18 +254,41 @@ export class FakeMolted {
 
   private hourKey(): string { return `h:${new Date(this.now()).toISOString().slice(0, 13)}`; }
   private dayKey(): string { return `d:${new Date(this.now()).toISOString().slice(0, 10)}`; }
+  private monthKey(): string { return `m:${new Date(this.now()).toISOString().slice(0, 7)}`; }
 
   /** The limit a send would hit right now, or null. Counts nothing. */
-  private quotaBlock(): 'hourly_limit_exceeded' | 'daily_limit_exceeded' | null {
+  private quotaBlock(): 'hourly_limit_exceeded' | 'daily_limit_exceeded' | 'monthly_limit_exceeded' | null {
     if (this.dailyLimitHit) return 'daily_limit_exceeded';
+    if (this.monthlyLimit !== null && (this.sentIn.get(this.monthKey()) ?? 0) >= this.monthlyLimit) return 'monthly_limit_exceeded';
     if (this.dailyLimit !== null && (this.sentIn.get(this.dayKey()) ?? 0) >= this.dailyLimit) return 'daily_limit_exceeded';
     if (this.hourlyLimit !== null && (this.sentIn.get(this.hourKey()) ?? 0) >= this.hourlyLimit) return 'hourly_limit_exceeded';
     return null;
   }
 
   private countSend(): void {
-    for (const k of [this.hourKey(), this.dayKey()]) this.sentIn.set(k, (this.sentIn.get(k) ?? 0) + 1);
+    for (const k of [this.hourKey(), this.dayKey(), this.monthKey()]) this.sentIn.set(k, (this.sentIn.get(k) ?? 0) + 1);
   }
+
+  /**
+   * The budget read, from the same counters and limits that block a send, so the two cannot
+   * disagree. A window without a limit reports `limit` and `remaining` as null.
+   */
+  private budget(): Record<string, unknown> {
+    const window = (key: string, limit: number | null) => {
+      const used = this.sentIn.get(key) ?? 0;
+      return { used, limit, remaining: limit === null ? null : Math.max(0, limit - used) };
+    };
+    const daily = window(this.dayKey(), this.dailyLimit);
+    // The switch that blocks every send with "daily limit" reads as a day with nothing left.
+    if (this.dailyLimitHit) { daily.limit = daily.used; daily.remaining = 0; }
+    return {
+      tenantId: this.tenantId, monthly: window(this.monthKey(), this.monthlyLimit), daily, hourly: window(this.hourKey(), this.hourlyLimit),
+      inbound: null, negativeSignals: { count: 0, budget: 50, remaining: 50 }, timestamp: new Date(this.now()).toISOString(),
+    };
+  }
+
+  /** How often the pinger read the budget. */
+  budgetReads(): number { return this.requests.filter((r) => r.method === 'GET' && r.path === '/v1/agent/budget').length; }
 
   /** Emails the workspace sent in the current UTC hour and day, of every kind. */
   sentThisHour(): number { return this.sentIn.get(this.hourKey()) ?? 0; }
@@ -540,6 +571,14 @@ export class FakeMolted {
     }
 
     if (method === 'GET' && path === '/v1/agent/setup') return this.json(res, 200, this.setup());
+    if (method === 'GET' && path === '/v1/agent/budget') {
+      if (this.budgetMissing) return this.json(res, 404, { error: 'not_found', message: `Cannot ${method} ${path}` });
+      if (this.failBudget > 0) {
+        this.failBudget--;
+        return this.json(res, 503, { error: 'service_unavailable' });
+      }
+      return this.json(res, 200, this.budgetBody !== undefined ? this.budgetBody : this.budget());
+    }
     if (method === 'GET' && path === '/v1/billing/status') return this.json(res, 200, this.billingStatus());
     if (method === 'POST' && path === '/v1/billing/activate-free') {
       if (!this.ownerHuman) {
