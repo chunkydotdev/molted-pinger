@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-11-28
+Last updated: 2026-12-01
 
 ## Where it stands
 
@@ -17,11 +17,24 @@ Last updated: 2026-11-28
 - **Public status page, first slice (2026-12-01, #14):** built. A `public`
   config section, a public model built from an allowlist, a public listener
   on its own port (`PINGER_PUBLIC_PORT`, default 8378), the page and its
-  JSON. Incident posts, publishing by reply, subscribers, 90 days of history
-  and a logo are NOT built (#15 to #18): the incident list on the page is
-  always empty. Tested against local servers only, 215 tests in all. The
+  JSON. Tested against local servers only. The
   leak guard (`test/public-leak.test.ts`) was seen to fail twice, and
   `docs/design.md` says what it does not cover.
+- **Publishing incidents (2026-12-01, #15):** built. Stored posts with
+  updates, the reply commands `publish`, `update <text>` and `resolve` with
+  a stricter sender check (Molted must report a DMARC `pass`), the
+  `incident publish | update | resolve | list` commands, posts on the public
+  page and in its JSON, component state from open posts, and the recovery
+  email's reminder that a post is still open. Nothing is posted or resolved
+  automatically. **Tested against the in-repo fake Molted and local servers
+  only. Not verified against production**: no real reply has ever published
+  anything, and whether a real mail provider's reply arrives with a DMARC
+  `pass` for a publishing command is an assumption
+  (`docs/molted-api-notes.md`, 10 and 11). The `incident` commands were not
+  run in Docker. Subscribers (#16), 90 days of history (#17) and a logo
+  (#18) are NOT built: nobody is emailed about a post. The stricter sender
+  check and the leak guard were each broken on purpose and seen to fail
+  (`docs/design.md`, "Publishing incidents" and "The leak guard").
 - **Not verified for the public page:** nobody has run it behind a real
   hostname or a Cloudflare Tunnel. The compose file was validated with
   `docker compose config` and dummy values, the containers were not

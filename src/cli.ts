@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Command entry: setup, doctor, run, check, test-alert.
+// Command entry: setup, doctor, run, check, test-alert, incident.
 import { join, resolve } from 'node:path';
 import { runCheck } from './checker.ts';
 import { ConfigError, loadConfig, type Config } from './config.ts';
@@ -7,6 +7,7 @@ import { Monitor } from './daemon.ts';
 import { log } from './log.ts';
 import { MoltedClient, MoltedError, VERSION, resolveBaseUrl } from './molted.ts';
 import { Notifier } from './notifier.ts';
+import { describePost, publishPost, updatePost, type PostResult } from './posts.ts';
 import { buildPublicStatus, startPublicServer } from './public.ts';
 import { ReplyPoller } from './replies.ts';
 import { STARTED_KEY, BindRefusedError, assertBindAllowed, buildStatus, startServer, type RunningServer } from './server.ts';
@@ -28,7 +29,19 @@ Commands
   check [--json]            Run every check once and print the results. Sends nothing.
   test-alert [--json]       Send one test alert to alertTo.
 
+Publishing to the public status page. Nothing is ever posted automatically. These print JSON.
+  incident publish --check <id> [--check <id>] [--impact outage|degraded] [--title <text>] [--text <text>]
+                            Post an incident for one or more public checks. Without --impact it is taken
+                            from the check's open monitor incident, if there is one.
+  incident update <post id> [--status investigating|identified|monitoring] --text <text>
+                            Add an update to an open post. The default status is identified.
+  incident resolve <post id> [--text <text>]
+                            Close a post.
+  incident list [--json] [--all]
+                            Open posts and the ones resolved in the last 14 days. --all for every post.
+
 Exit codes for setup and doctor: 0 ready, 2 waiting on a person, 1 error.
+Exit codes for incident: 0 done, 1 nothing was posted (the JSON says why in "error" and "message").
 
 Environment
   MOLTED_API_KEY     Use an existing Molted workspace instead of signing up.
@@ -148,6 +161,76 @@ async function cmdTestAlert(args: string[]): Promise<number> {
     if (json) out({ sent: false, error: message });
     process.stderr.write(message + '\n');
     return 1;
+  } finally {
+    store.close();
+  }
+}
+
+/** Every value of an option that may be given more than once: `--check a --check b`, `--check=a`. */
+function options(args: string[], name: string): string[] {
+  const values: string[] = [];
+  args.forEach((a, i) => {
+    if (a === name && args[i + 1] !== undefined) values.push(args[i + 1]!);
+    else if (a.startsWith(`${name}=`)) values.push(a.slice(name.length + 1));
+  });
+  return values;
+}
+
+const INCIDENT_USAGE = 'Usage: incident publish --check <id> [--impact outage|degraded] [--title <text>] [--text <text>], incident update <post id> [--status <status>] --text <text>, incident resolve <post id> [--text <text>], incident list [--json] [--all].';
+
+/**
+ * `incident publish | update | resolve | list`. It writes to the same database the daemon
+ * reads, in one transaction per command, and needs no Molted key: nothing is sent.
+ */
+function cmdIncident(args: string[]): number {
+  const [sub, ...rest] = args;
+  const refuse = (error: string, message: string): number => {
+    out({ ok: false, error, message });
+    process.stderr.write(message + '\n');
+    return 1;
+  };
+  const answer = (r: PostResult): number => {
+    if (!r.ok) return refuse(r.error, r.message);
+    out({ ok: true, post: describePost(r.post) });
+    return 0;
+  };
+  if (sub !== 'publish' && sub !== 'update' && sub !== 'resolve' && sub !== 'list') return refuse('usage', INCIDENT_USAGE);
+
+  let config: Config;
+  try {
+    config = loadConfig(configPath, env);
+  } catch (err) {
+    return refuse('config_invalid', `Config error. ${err instanceof ConfigError ? err.message : 'the config could not be loaded'}`);
+  }
+  const store = new Store(join(dataDir, 'pinger.db'));
+  try {
+    const now = Date.now();
+    if (sub === 'list') {
+      const DAY = 86_400_000;
+      const posts = [...store.openPosts(), ...store.resolvedPosts(flag(rest, '--all') ? -1 : now - 14 * DAY, flag(rest, '--all') ? 100_000 : 50)];
+      if (flag(rest, '--json')) {
+        out({ posts: posts.map(describePost) });
+      } else if (posts.length === 0) {
+        process.stdout.write('No posts.\n');
+      } else {
+        for (const p of posts) {
+          const d = describePost(p);
+          process.stdout.write(`${p.publicId}  ${(p.resolvedAt === null ? 'open' : 'resolved').padEnd(8)}  ${String(d.status).padEnd(13)}  ${p.impact.padEnd(8)}  ${p.title}  (${p.components.map((c) => c.name).join(', ')})\n`);
+        }
+      }
+      return 0;
+    }
+    if (sub === 'publish') {
+      const checkIds = options(rest, '--check').flatMap((v) => v.split(',')).map((v) => v.trim()).filter(Boolean);
+      if (checkIds.length === 0) return refuse('check_required', 'Name the affected check with --check <id>. It has to be a check with a public block.');
+      return answer(publishPost(store, config, { checkIds, impact: option(rest, '--impact'), title: option(rest, '--title'), text: option(rest, '--text'), now, source: 'cli' }));
+    }
+    const publicId = rest[0];
+    if (!publicId || publicId.startsWith('--')) return refuse('id_required', `Give the id of the post first. Run incident list to see the open ones. ${INCIDENT_USAGE}`);
+    if (sub === 'resolve') return answer(updatePost(store, { publicId, status: 'resolved', text: option(rest, '--text'), now, source: 'cli' }));
+    const status = option(rest, '--status') ?? 'identified';
+    if (status === 'resolved') return refuse('bad_status', 'The status of an update is investigating, identified or monitoring. Use incident resolve to close a post.');
+    return answer(updatePost(store, { publicId, status, text: option(rest, '--text'), now, source: 'cli' }));
   } finally {
     store.close();
   }
@@ -291,6 +374,7 @@ async function main(): Promise<number> {
     case 'run': return cmdRun();
     case 'check': return cmdCheck(args);
     case 'test-alert': return cmdTestAlert(args);
+    case 'incident': return cmdIncident(args);
     default:
       process.stderr.write(`Unknown command ${JSON.stringify(command.slice(0, 40))}.\n\n${USAGE}`);
       return 1;

@@ -66,6 +66,7 @@ one changes, change this file and the fake together.
 | `GET /v1/agent/threads/:id` returns `{thread, messages[], envelopedMessages[], replyRecipient, _agentContext, handoff}`. The exampleshows the thread fields flat. The API nests them under `thread`. | Molted's source | 2026-11-27 |
 | A message in `messages[]` has `id`, `threadId`, `direction` (`inbound`, `outbound` or `system`), `fromEmail`, `toEmail`, `subject`, `bodyText`, `bodyHtml`, `messageIdHeader`, `createdAt`, `contentTrust`. | Molted's source | 2026-11-27 |
 | An entry of `envelopedMessages[]` is `{metadata: {id, direction, fromEmail, toEmail, subject, messageIdHeader, createdAt, ...}, untrustedContent: {bodyText, bodyHtml}, agentGuidance: {injectionRisk, contentTrust, recommendedIsolation, flags[]}}`. The pinger reads replies from this list because it is the one that carries `flags`. | Molted's source | 2026-11-27 |
+| `agentGuidance` of an inbound entry also carries `emailAuth: {spf, dkim, dmarc}` when authentication results are known for the message. The whole object can be absent, and each of the three can be `null`. `dmarc` is `pass` only when the receiving mail provider itself verified it, never because the message says so about itself. The pinger treats anything other than the exact value `pass` as not verified. | Molted's source, seen live 2026-11-28 | 2026-12-01 |
 | A quarantined message keeps its place in the thread but its `bodyText` is replaced by a placeholder and it carries the `quarantined` flag. | Molted's agent reference | 2026-11-27 |
 | An inbound message joins a thread by our own `Message-ID` in its headers. Without that, it joins only with a DMARC pass for its From domain. Otherwise it starts a new thread and carries `possible_spoofed_reply` in `agentGuidance.flags`. | Molted's agent reference | 2026-11-27 |
 | A thread held for review is a 404 on every route, and comes back once a person decides it. | Molted's agent reference | 2026-11-27 |
@@ -97,3 +98,16 @@ one changes, change this file and the fake together.
    message, so the exact code does not matter.
 9. The whole flow against production: sign-up, take-over click, activate
    Free, first alert, reply `ack`.
+10. Publishing by reply against production. That an owner's `publish` reply
+    from a common mail provider arrives with `emailAuth.dmarc` equal to
+    `pass` has been seen once for an `ack` from Gmail and never for a
+    publishing command. A domain with no DMARC record at all may never get
+    a `pass`, and then publishing by reply does not work for that owner.
+11. `fromEmail`, which the pinger compares with `alertTo`, is the address
+    the DMARC verdict is about (the From header). The pinger relies on both
+    being about the same address and has not checked a message where the
+    two differ.
+12. The alert email of a check on the public page lists three more reply
+    commands. Molted already flags an honest reply that quotes the alert as
+    a low injection risk. That the longer list does not raise it to high,
+    which the pinger refuses, is not checked.

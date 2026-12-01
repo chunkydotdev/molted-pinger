@@ -322,8 +322,8 @@ Finish with a short summary:
 ## Optional. A public status page
 
 Only if the developer asks for a page their own users can read. It is in
-progress: it shows components and their state, and it has no incident posts
-and no subscribers yet. Tell the developer that.
+progress: it shows components, their state and the incidents the developer
+posts. It has no email subscribers yet. Tell the developer that.
 
 Add a `public` section to `pinger.config.json` and a `public` block to each
 check that belongs on the page. `pinger.config.public.example.json` shows
@@ -357,12 +357,62 @@ After a restart the page is at `http://127.0.0.1:8378` (`PINGER_PUBLIC_HOST`,
 curl -s http://127.0.0.1:8378/api/status
 ```
 
-The answer has `overall`, `groups` and an empty `incidents` list, and names
-only the public components. A component reads `unknown` until its first
+The answer has `overall`, `groups` and an `incidents` list that is empty
+until someone posts, and names only the public components. A component reads `unknown` until its first
 result is in. With Docker the same port is published on `127.0.0.1:8378` of
 the host. To put it on the internet, add a hostname to the tunnel below with
 the service `http://pinger:8378`. Never use 8377 for a public hostname: that
 is the private page.
+
+### Posting an incident to the public page
+
+Nothing is ever posted automatically, and you do not post on your own
+either. An incident post is a public statement by the developer's company.
+Post only when the developer asked you to, with the words they gave you or
+approved. A failing check is not a request to post.
+
+```bash
+# Plain Node (Docker: docker compose exec pinger node src/cli.ts incident ...)
+node src/cli.ts incident publish --check api-health --impact outage --text "Requests to the API are failing. We are looking into it."
+node src/cli.ts incident update POST_ID --status monitoring --text "A fix is out and we are watching it."
+node src/cli.ts incident resolve POST_ID --text "A bad deploy was rolled back."
+node src/cli.ts incident list --json
+```
+
+- `--check` takes the check's `id` from the config and can be given more
+  than once. The check must have a `public` block. The page shows its
+  public name, never the id.
+- `--impact` is `outage` or `degraded`. Leave it out only when the check has
+  an open monitor incident: the post takes its impact from that.
+- `publish` prints JSON with `post.id`. Keep it: `update` and `resolve` take
+  it as their first argument. `incident list --json` shows it again.
+- `--status` is `investigating`, `identified` (the default) or `monitoring`.
+  An update needs `--text`. `resolve` does not.
+- Text is one line of at most 500 characters and a title at most 120. It is
+  shown as plain text. Links and markup are not rendered.
+- Exit code 0 means it was posted. Exit code 1 means nothing was posted, and
+  the JSON says why in `error` and `message` (`check_not_public`,
+  `impact_required`, `already_open`, `not_found`, `already_resolved`,
+  `text_required`, `text_too_long`, `no_public_section`).
+- The commands need no Molted key and no restart. The page shows the post
+  within a few seconds. Check with
+  `curl -s http://127.0.0.1:8378/api/status`.
+- A post is not edited or deleted afterwards. Read the text back to the
+  developer before you run `publish`.
+
+Tell the developer:
+
+- that they can post from their inbox instead. Replying `publish` to an
+  alert email posts that incident, `update <text>` adds to it and `resolve`
+  closes it. The text is the rest of that first line. Each reply is answered
+  with exactly what was posted;
+- that publishing by reply only works when their mail passes DMARC at
+  Molted. If a `publish` reply gets no answer within two minutes, that is
+  the likely reason, and the command line still works;
+- that a recovery does not close a post. The recovery email reminds them,
+  and the post stays open until they reply `resolve` or you run
+  `incident resolve`;
+- that nobody is emailed about a post yet. Subscribers are not built.
 
 ## Optional. Expose it with a Cloudflare Tunnel
 
@@ -411,3 +461,6 @@ working unless you or the developer opened the hostname.
 | `doctor` shows `outbox` as `warning` | Emails are waiting. Read the message. A `cooldown` clears itself within minutes |
 | The status page says the daily limit is reached | Alerts are paused until midnight UTC. Raise `limits.maxEmailsPerDay` if the limit is too low |
 | An alert arrived but replies do nothing | The reply must come from `alertTo`, with the command as its first line. Replies are read once a minute |
+| A `publish` reply gets no answer, while `ack` works | Publishing needs a DMARC pass for the developer's mail, as reported by Molted. The log line `reply_ignored` says why. Post with `incident publish` instead |
+| A `publish` reply is answered with "Nothing was posted" | The answer says why. Usually the check has no `public` block, or the config has no `public` section |
+| `incident publish` exits 1 with `already_open` | That monitor incident already has an open post. The message names its id. Use `incident update` or `incident resolve` |
