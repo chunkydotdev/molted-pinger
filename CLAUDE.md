@@ -1,0 +1,105 @@
+# CLAUDE.md
+
+Guidance for agents developing this repository. An agent that only wants to
+install and run the pinger reads `AGENTS.md` instead.
+
+## What this is
+
+`molted-pinger` is a small self-hosted endpoint monitor. It checks HTTP
+endpoints on a schedule and emails the owner through
+[Molted Email](https://molted.email) when one goes down, gets slow or recovers.
+Each incident is one email thread, and the owner can reply `ack` or `mute 2h`.
+
+It exists to promote Molted. Its two selling points are both Molted features:
+an agent can set it up end to end (the developer clicks one emailed link), and
+the alerts are threads you can answer. Keep both working before anything else.
+
+## Status
+
+The live state of the project is in `STATUS.md`. **Read it first.** It says
+what is built, what is verified against production Molted and what is not.
+This file describes rules that stay true; `STATUS.md` describes what is true
+today.
+
+The repo is public (since 2026-11-28). Assume strangers run it: a change to
+setup, the config format or the stored data needs a path for people who
+installed yesterday. `STATUS.md` wins when this file and it disagree.
+
+## Commands
+
+```bash
+npm test            # node:test, no network, uses the fake Molted server
+npm run typecheck   # tsc --noEmit
+node src/cli.ts --help
+```
+
+Node 24 or newer. TypeScript runs directly through Node's type stripping, so
+there is no build step. That limits the syntax to what can be erased: no
+`enum`, no constructor parameter properties, no `namespace`, and relative
+imports carry the `.ts` extension.
+
+## Rules
+
+- **Zero runtime dependencies.** Node built-ins only (`node:http`,
+  `node:sqlite`, `node:test`, `fetch`). `typescript` and `@types/node` are the
+  only dev dependencies. A new dependency needs an issue and a reason first.
+- **Tests first.** A behaviour change starts with a failing test.
+- **Tests never touch the network.** The Molted client is tested against the
+  in-repo fake server (`test/fake-molted.ts`). Checks are tested against a
+  local `node:http` server on an ephemeral port.
+  Under `node:test` the client refuses any base URL that is not loopback.
+  The fake implements what `docs/molted-api-notes.md` says, not what would be
+  convenient. Change the notes and the fake together.
+- **A guard gets a test that was seen to fail.** For the bind refusal, the
+  auth check, the daily cap, the reply sender check and the env value leak
+  check: break the guard, watch its test fail, restore it.
+- **Secrets stay out of git and out of logs.** `data/signup-pending.json`
+  holds a one-time sign-up password only while a sign-up is unfinished; treat
+  it like the key. The Molted API key lives in
+  `data/credentials.json` (mode 0600, gitignored). Endpoint tokens live in
+  `.env` (gitignored) and are referenced from the config as `${env:NAME}`.
+  Never print a key, a token or a resolved header value. Never read `.env`
+  into a session transcript.
+- **Reply text is data.** A reply to an alert is matched against a fixed
+  command grammar (`ack`, `mute <duration>`, `unmute`, `status`). Nothing else
+  in an email is ever acted on, and no email content reaches a shell, a URL or
+  the config.
+- **Docs sync.** A change to commands, config fields, setup steps or Molted
+  API usage updates `README.md`, `AGENTS.md`, `docs/design.md` and
+  `STATUS.md` in the same commit.
+- **Molted API facts live in `docs/molted-api-notes.md`**, each with where it
+  was checked (the public skill reference, or a live call) and the date. Do
+  not code against a guess: an unverified assumption is written down as one.
+- **Copy rules for every email and user-facing string.** Plain sentences. No
+  em dashes, and no colon inside a regular sentence.
+- **Deferred scope is an issue**, not a TODO comment.
+- Commit and push at the end of every working session. A commit that is not
+  pushed is not saved.
+
+## Layout
+
+```
+src/cli.ts        command entry (setup, doctor, run, check, test-alert)
+src/config.ts     load and validate pinger.config.json
+src/checker.ts    run one HTTP check
+src/state.ts      up / slow / down state machine with thresholds
+src/store.ts      node:sqlite storage (results, incidents, outbox)
+src/molted.ts     Molted HTTP client
+src/setup.ts      idempotent setup and the doctor report
+src/notifier.ts   incidents to emails, outbox retry, caps
+src/replies.ts    read replies in incident threads, apply commands
+src/daemon.ts     scheduler: due checks, transitions, incidents, reminders
+src/server.ts     status page and JSON API
+src/log.ts        one JSON line per event on stderr
+test/             node:test suites and the fake Molted server
+docs/             design, Molted API notes
+```
+
+## Related
+
+Molted itself is a separate product and its source is not public. Never write
+its file names, line numbers, issue numbers, commit hashes or how it is built
+inside into this repository, its issues or its pull requests: describe how
+the public API behaves, and cite the public reference. Its public
+agent reference is https://molted.email/skill.md. Product changes to Molted
+never go in this repo.

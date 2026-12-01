@@ -1,0 +1,341 @@
+# Design (v1)
+
+## Goal
+
+A developer tells their agent "watch these URLs and email me when one breaks".
+The agent clones this repo, runs one setup command and writes one config file.
+The developer clicks one link in an email. After that, alerts arrive as email
+threads the developer can answer.
+
+## Shape
+
+One Node 24 process, zero runtime dependencies, SQLite through `node:sqlite`,
+TypeScript run by Node's type stripping. Also packaged as one Docker container.
+
+Everything the pinger knows about Molted's API is in `molted-api-notes.md`,
+each fact with where it was checked. Where this design depends on one of them
+it says so.
+
+## Config: `pinger.config.json`
+
+Written by the agent. Validated on load, with errors that name the field.
+
+```json
+{
+  "alertTo": "dev@example.com",
+  "defaults": {
+    "intervalSeconds": 60,
+    "timeoutMs": 10000,
+    "slowMs": 2000,
+    "failAfter": 3,
+    "recoverAfter": 2,
+    "slowAfter": 3,
+    "remindEveryMinutes": 360
+  },
+  "limits": { "maxEmailsPerDay": 30 },
+  "checks": [
+    {
+      "id": "api-health",
+      "name": "API health",
+      "url": "https://api.example.com/health",
+      "method": "GET",
+      "headers": { "Authorization": "Bearer ${env:API_HEALTH_TOKEN}" },
+      "expect": { "status": [200], "bodyIncludes": "ok" }
+    }
+  ]
+}
+```
+
+- `${env:NAME}` is replaced from the environment in `url`, header values and
+  `body`. A missing or empty variable is a config error that names the field
+  and the variable, never an empty string. Resolved values are never logged or
+  shown in the UI.
+- `id` is a stable slug (`[a-z0-9-]`, at most 63 characters, unique). State is
+  keyed on it.
+- `expect.status` is a list of codes or ranges (`"2xx"`). Default `["2xx"]`.
+- Every `defaults` field can be overridden per check.
+- Minimum interval 10 seconds.
+- `remindEveryMinutes` is at least 15, or 0 for no reminders. Under 15 minutes
+  a reminder would run into Molted's 10 minute cooldown.
+- `limits.maxEmailsPerDay` is 1 to 1000.
+- An unknown field is an error, at every level. A typo such as `failafter`
+  must not silently fall back to the default.
+- **What is safe to show.** Each check has a `displayUrl`: the url as written
+  in the config with userinfo, query and fragment removed. `${env:}`
+  references in it stay as written. The status page, the API, the emails and
+  the `check` command show only that. The resolved `url`, `headers` and `body`
+  go to `fetch` and nowhere else.
+- A check that is removed from the config has its open incident closed at the
+  next start, with no email.
+
+## Check and state machine
+
+A check result is `ok`, `slow` (expectation met, latency over `slowMs`) or
+`fail` (wrong status, missing body text, timeout, network or TLS error), with
+the latency and a short reason.
+
+The reason is built from fixed words, the status code and numbers (`status
+500`, `timed out after 10000 ms`, `connection refused`). It never contains the
+URL, a header or any part of the response body, so it is safe to store, log
+and email. Redirects are followed. With `bodyIncludes`, at most 1 MB of the
+body is read.
+
+Check state is `up`, `slow` or `down`:
+
+- `down` after `failAfter` consecutive `fail` results.
+- `slow` after `slowAfter` consecutive `slow` results while `up`.
+- back to `up` after `recoverAfter` consecutive `ok` results.
+- `slow` to `down` follows the `down` rule. `down` to `slow` is not a
+  transition: a down check recovers to `up` first.
+- While a check is `down`, a `slow` result counts towards recovery like an
+  `ok`. The expectation is met again, and without this a check that comes
+  back slow would stay "down" forever. While a check is `slow`, only `ok`
+  results count.
+
+A transition out of `up` opens an incident. The transition back to `up` closes
+it. State and streaks are saved to SQLite after every result, so a restart
+never re-alerts and never loses a streak.
+
+## Alerts
+
+One incident is one email thread:
+
+1. opened: subject `[down] API health #a1b2c3` or `[slow] API health #a1b2c3`,
+   with the reason, the last results and the time it started.
+2. escalated, when a slow incident turns down.
+3. reminder every `remindEveryMinutes` while open and not acknowledged.
+4. recovered: with the total duration.
+
+### How one incident becomes one thread
+
+This depends on three Molted facts (`molted-api-notes.md`, Sending, a to c).
+
+- Molted starts a **new thread for every send that names no `threadId`**. So
+  the first email of an incident is sent without one and becomes the thread.
+- The send response has **no thread id**. The pinger finds the thread by
+  listing the threads of its mailbox for the recipient and matching the
+  subject. That is why every incident has a six character reference in its
+  subject (`#a1b2c3`): the subject is unique per incident. Threads Molted
+  made for a blocked send (`metadata.queue`) are skipped.
+- Every later email of the incident is sent **with that `threadId`**. Molted
+  does not add threading headers on this route, so the pinger sets
+  `In-Reply-To` and `References` to the first message's `Message-ID` and uses
+  the subject `Re: <first subject>`. The event (escalated, reminder,
+  recovered) is in the first line of the body, not in the subject.
+- "The first email" is whichever email Molted accepts first. Usually that is
+  the opened alert. After a mute it can be a reminder.
+- If the thread cannot be found (Molted's projection into a thread is
+  best-effort), later emails wait up to 5 minutes and then start a new thread
+  that becomes the incident's thread.
+- If Molted answers 404 or 409 for the thread (deleted, held for review, or
+  taken over by a person), the next email starts a new thread.
+
+### Outbox rules
+
+- Emails go through an **outbox** table. Rows of one incident go out in order.
+- A send Molted answers with `status: "blocked"` for a reason that clears on
+  its own or once a person acts (`cooldown`, the hourly, daily and monthly
+  limits, `free_sends_paused`, `tenant_paused`, `mailbox_paused`,
+  `trial_not_activated`, `subscription_expired`, domain throttles) stays in
+  the outbox and is retried after 2, 4, 8 and then every 15 minutes. Any
+  other block reason (for example `suppressed`) marks the row failed. Both
+  show up as the last send error.
+- A transport error or a 5xx keeps the row and retries it after 30 seconds,
+  doubling up to 10 minutes.
+- **Dedupe key:** `pinger-<incident ref>-<event>[-<n>]-a<attempt>`. It is
+  deterministic, so a crash and retry never sends twice. `attempt` goes up
+  only when Molted answered `blocked`, because a blocked send uses up its
+  key in Molted and the same key would answer `duplicate` for ever. A
+  transport error retries with the same key. `blocked: duplicate` therefore
+  means "Molted already has this send" and the row counts as sent.
+- **Cooldown buckets:** the template id is `_pinger-<event>-<check id>`
+  (`_pinger-opened-api-health`), with the content inline. Molted's cooldown
+  is per bucket, recipient and mailbox for 10 minutes, so a recovery is never
+  blocked by the alert before it and one check never blocks another. The one
+  case left is the same event for the same check twice within 10 minutes (a
+  flapping check). The pinger holds that email itself until the 10 minutes
+  are over, because asking Molted would only produce a blocked thread.
+- **Dropped alerts:** when an incident closes and no email of it was ever
+  accepted, everything it still has in the outbox is dropped and no recovery
+  is sent. Nobody was told it was down, so nobody is told it is back. When
+  an incident closes, reminders that did not go out yet are dropped too.
+- `limits.maxEmailsPerDay` is a hard cap per UTC day (default 30) on
+  everything in the outbox, command confirmations included. When it is hit,
+  one notice says alerts are paused until midnight UTC, and the status page
+  shows it. The notice is the one email over the cap. Held emails go out
+  after midnight if their incident is still relevant. `test-alert` is a
+  manual action and is not counted.
+- `pending_approval` (the mailbox's autonomy level asks for a person) counts
+  as sent and is shown as a send problem, since nothing arrives until a
+  person approves it in Molted.
+- Send failures are visible: the status page and `doctor` show the outbox
+  depth and the last send error. A monitor that cannot alert must say so.
+
+## Replies
+
+The pinger polls the threads of open incidents (and incidents closed in the
+last 24 hours) for inbound messages, once a minute. The first non-empty line
+of the reply text is matched, case-insensitively, against:
+
+- `ack`: stop reminders for this incident.
+- `mute <n>m|h|d`: no emails for this check until then. Recovery included.
+  At most 30 days.
+- `unmute`
+- `status`: reply with the current state of every check.
+
+The line has to be the command and nothing else (one trailing `.` or `!` is
+allowed, and it is at most 40 characters). Anything else is ignored, and
+ignored replies get no answer. A recognised command gets a short confirmation
+in the thread.
+
+A message is acted on only when all of this holds:
+
+- it is in the thread of one of our incidents. Molted only links a message
+  into a thread by our own Message-ID or with a DMARC pass for the sender. A
+  spoofed reply lands in a new thread, which the pinger never reads;
+- its direction is `inbound`;
+- its sender is `alertTo` (compared without case, a display name is fine);
+- Molted put no flag on it (`agentGuidance.flags` is empty) and its injection
+  risk is not medium or high;
+- it was not processed before. Message ids are remembered.
+
+Mute details: a muted check's alerts are dropped when they would be sent, not
+queued. The confirmation of the mute itself still goes out. After the mute
+ends, an incident that is still open gets its next reminder.
+
+## Setup and doctor
+
+`node src/cli.ts setup --email <address>` is idempotent and safe to re-run:
+
+1. Credentials. `MOLTED_API_KEY` in the environment means an existing
+   workspace: store nothing. Otherwise the key in `data/credentials.json` is
+   used if there is one. Otherwise sign up with the developer's address and a
+   random password, create an API key and save it to `data/credentials.json`
+   (0600). The password is kept in `data/signup-pending.json` (0600) from
+   just before the sign-up call until the key is stored, and deleted then.
+   That is what lets the next run finish a sign-up that created the account
+   but lost its answer or failed on the key call: it signs in with the kept
+   password and carries on. The key call is tried three times in one run. A
+   sign-up Molted refuses keeps nothing. The password stops working when the
+   person takes the account over and sets their own. The sign-up carries
+   `X-Molted-Client`, as the Molted CLI does, which marks it as an agent.
+   The sign-up name is the developer's (`--name`, else `MOLTED_USER_NAME`, default the part of the
+   address before the `@`), because Molted uses it for the account, the
+   workspace and the welcome email, and the account becomes the developer's
+   own. The mailbox of a workspace this tool signed up is then renamed once
+   to `molted-pinger`, so alerts still show the tool as the sender. Its
+   address comes from the person's name. A failed rename never fails setup
+   and is tried again on the next run. A workspace that came with
+   `MOLTED_API_KEY` is never renamed.
+2. `GET /v1/agent/setup`. If the plan step blocks: `activate-free` when
+   billing status offers it, otherwise `POST /v1/agent/login-token` and report
+   what the developer has to do (open the take-over email, or open a claim
+   link). A claim link is stored next to the key and reused, because Molted
+   gives out 5 an hour.
+3. When ready: send one test alert to `alertTo`. Its dedupe key is derived
+   from the address, so a re-run never sends a second one.
+
+Output is JSON with `ready`, `steps[]` (`id`, `status`, `owner` agent or
+human, `why`, `do`) and `next`. Step ids are `credentials`, `plan` and
+`test_alert`. Statuses are `done`, `todo`, `waiting`, `blocked`, `warning`
+and `error`. Exit code 0 when ready, 2 when waiting on the human, 1 on error.
+The report never contains the key or the password.
+
+`--wait` polls until the human step is done or a timeout passes (10 minutes,
+`--wait-timeout <seconds>` changes it). It polls with two reads (setup and
+billing status), not with the whole setup, so waiting never asks Molted for
+another take-over email.
+
+`doctor` is read-only (it only sends GET requests to Molted) and adds local
+facts: config valid, each check run once, daemon running (a heartbeat in the
+database younger than 30 seconds), outbox depth and last send error. A check
+that fails during doctor is a `warning`, not an error: the endpoint may really
+be down. `doctor` lists what it did not look at in `notChecked` (whether mail
+reaches the inbox, and the Cloudflare Tunnel).
+
+Other commands: `run` (the daemon: scheduler, notifier, reply poller, HTTP
+server), `check` (run every check once and print results, no alerts),
+`test-alert`.
+
+## Status page and auth
+
+`run` serves a status page (`/`), a JSON API (`/api/status`) and `/healthz`.
+The page is server-rendered HTML with no client framework and no script: each
+check's state, last latency, a recent history strip, open incidents, and the
+alerting health (Molted ready, outbox depth, last error, daily cap). It
+reloads itself every 30 seconds.
+
+Three things on the page exist so it cannot mislead:
+
+- **Stale data.** A check with no result for longer than three intervals (or
+  one interval plus its timeout plus 30 seconds, whichever is longer) is
+  shown as "no fresh result" with how long it has been and what it was when
+  last seen. After a start, the same grace runs from the start time. The
+  headline never says "Everything is up" while a check is stale: what is
+  known to be down comes first, then what is not known. How this was driven
+  to fail: with the rule switched off, the two stale tests fail. What it does
+  not cover: a dead process serves no page at all, so this catches a stuck
+  scheduler or a stuck check, not a stopped monitor. Watch `/healthz` from
+  outside for that.
+- **Recent incidents.** Incidents closed in the last 7 days, newest first,
+  ten at most, each with how long it lasted.
+- **Uptime and typical response time** per check for the last 24 hours and
+  7 days. Uptime is the share of results that were not failures (slow counts
+  as up). Typical is the median latency of answers that came back as
+  expected. A window that is not full says how much data it has ("over 5
+  hours of data"), and a check with no results shows no figure at all, never
+  100%. Results are kept for 7 days.
+
+The same fields are in `/api/status` (`stale`, `staleMinutes`, `uptime`,
+`recentIncidents`).
+
+The page wears Molted's look and says where it comes from: the Molted mark
+beside the name, a headline that states the worst state in words ("1 check is
+down."), black on white with hairline cards, lilac only as light behind the
+headline, and a footer line that it is an open source tool from molted.email
+with a link to the source. It names Molted's fonts first and falls back to
+system fonts. It loads nothing from another host (no fonts, scripts or
+images), and outbound links send no referrer, so the address of a status page
+is never passed on.
+
+- Binds `127.0.0.1` by default (`PINGER_HOST`, `PINGER_PORT`, default 8377).
+- Binding any other address requires `PINGER_PASSWORD`. Without it the
+  process refuses to start, before it reads the config or opens a socket.
+  An empty password counts as none. There is no "first visitor sets the
+  password".
+- With a password set, every route except `/healthz` requires HTTP Basic auth
+  (constant-time compare of the password, any username). Only the exact path
+  `/healthz` is open, and it answers `{"ok":true}` and nothing else.
+- Only GET and HEAD. v1 has no config editing in the UI, so the UI cannot be
+  used to make the server request arbitrary URLs. The editor and its guard
+  are a later issue.
+
+## Docker and the tunnel
+
+- `Dockerfile`: `node:24.22.1-alpine`, no install step, user `node`, `/data`
+  is a volume, the config is mounted read-only at
+  `/config/pinger.config.json`. The container listens on `0.0.0.0`, so it
+  does not start without `PINGER_PASSWORD`.
+- `docker-compose.yml` publishes the port on `127.0.0.1` only and refuses to
+  start without `PINGER_PASSWORD`. Data is in the named volume `pinger-data`,
+  so `setup`, `doctor` and `test-alert` run inside the container
+  (`docker compose run --rm pinger setup --email ...`).
+- **Cloudflare Tunnel (optional).** `docker compose --profile tunnel up -d`
+  adds `cloudflare/cloudflared:2026.11.1` running `tunnel --no-autoupdate
+  run` with `TUNNEL_TOKEN` from the environment. It reaches the pinger at
+  `http://pinger:8377` on the compose network and needs no host port. The
+  tunnel puts the status page on the internet, so `PINGER_PASSWORD` is the
+  only gate unless Cloudflare Access is put in front of the hostname.
+  Creating the tunnel and its public hostname happens in the developer's
+  Cloudflare account. The pinger does not check that the tunnel works.
+- A missing `TUNNEL_TOKEN` fails in a small `tunnel-token-check` service that
+  `cloudflared` waits for, with a clear message. A required-variable check
+  (`${TUNNEL_TOKEN:?}`) on the `cloudflared` service itself was tried and
+  rejected: Compose resolves variables for every service whatever profiles
+  are active, so it also broke plain `docker compose up -d`.
+
+## Out of scope for v1
+
+Tracked as issues: UI config editor, npm package, published Docker image, more
+check types (TCP, DNS, TLS expiry, JSON assertions), public status page,
+several recipients, SSE instead of polling for replies.

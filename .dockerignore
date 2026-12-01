@@ -1,0 +1,11 @@
+.git
+.github
+node_modules
+data
+docs
+test
+.env
+.env.*
+pinger.config.json
+*.md
+*.log

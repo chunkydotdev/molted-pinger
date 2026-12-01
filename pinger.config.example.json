@@ -1,0 +1,29 @@
+{
+  "alertTo": "you@your-real-address.example",
+  "defaults": {
+    "intervalSeconds": 60,
+    "timeoutMs": 10000,
+    "slowMs": 2000,
+    "failAfter": 3,
+    "recoverAfter": 2,
+    "slowAfter": 3,
+    "remindEveryMinutes": 360
+  },
+  "limits": { "maxEmailsPerDay": 30 },
+  "checks": [
+    {
+      "id": "website",
+      "name": "Website",
+      "url": "https://example.com/"
+    },
+    {
+      "id": "api-health",
+      "name": "API health",
+      "url": "https://api.example.com/health",
+      "method": "GET",
+      "headers": { "Authorization": "Bearer ${env:API_HEALTH_TOKEN}" },
+      "expect": { "status": [200], "bodyIncludes": "ok" },
+      "intervalSeconds": 30
+    }
+  ]
+}
