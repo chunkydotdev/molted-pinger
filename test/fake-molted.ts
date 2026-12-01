@@ -182,6 +182,8 @@ export class FakeMolted {
   fail5xx = 0;
   /** Next N request-send calls answer 503 and record nothing. */
   failSends = 0;
+  /** While true, a list's stats route answers 503. Everything else works. */
+  failStats = false;
   /** Next N request-send calls are accepted and recorded, and their answer is lost on the way back. */
   dropSendAnswers = 0;
   /** Thread projection failed (non-fatal in Molted): the send is queued, no thread appears. */
@@ -569,6 +571,7 @@ export class FakeMolted {
       this.fail5xx--;
       return this.json(res, 503, { error: 'service_unavailable' });
     }
+    if (this.failStats && method === 'GET' && /^\/v1\/agent\/lists\/[^/]+\/stats$/.test(path)) return this.json(res, 503, { error: 'service_unavailable' });
 
     if (method === 'GET' && path === '/v1/agent/setup') return this.json(res, 200, this.setup());
     if (method === 'GET' && path === '/v1/agent/budget') {

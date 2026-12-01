@@ -25,7 +25,8 @@ test('path 1, existing key: ready, exit 0, nothing stored, one test alert howeve
     assert.equal(a.exitCode, 0);
     assert.equal(a.report.ready, true);
     assert.equal(a.report.next, null);
-    assert.ok(a.report.steps.every((s) => s.status === 'done'));
+    // The one step that is not `done` says that this run talks to the fake and not to Molted.
+    assert.deepEqual(a.report.steps.filter((s) => s.status !== 'done').map((s) => s.id), ['molted_base_url']);
     assert.equal(existsSync(join(w.dataDir, 'credentials.json')), false);
     assert.equal(w.count('/api/auth/sign-up'), 0);
     assert.equal(w.fake.queued().length, 1);
