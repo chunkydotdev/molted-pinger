@@ -423,6 +423,20 @@ for (const [flagName, flags] of [['liveStates on', {}], ['liveStates off', { liv
       assert.equal(await w.say(`resolve ${REPLY_RESOLVE}`), 1);
       model = await look('resolved', [REPLY_PUBLISH, REPLY_UPDATE, REPLY_RESOLVE], []);
       assert.ok(model.incidents[0]!.resolvedAt);
+      // The first refused publish from the owner's address was answered, privately and once. The
+      // answer exists, it went to the owner only, and no word of any refused reply is in it or in
+      // any other email: a forged reply cannot use the pinger to carry its text anywhere.
+      const told = h.fake.sends.filter((s) => /could not be verified as coming from you/.test(String(s.payload.text)));
+      assert.equal(told.length, 1, 'one private answer to the refused replies, however many there were');
+      assert.equal(told[0]!.recipientEmail, 'zq-oncall@example.com');
+      assert.equal(told[0]!.threadId, 'zq-thread-77aa');
+      assert.equal(h.fake.sends.filter((s) => s.recipientEmail !== 'zq-oncall@example.com').length, 0, 'nobody else ever gets mail because of a reply');
+      for (const forged of ['zq-forged-dmarc-fail', 'zq-forged-stranger', 'zq-mallory', 'zq-forged-noauth', 'zq-forged-update', 'zq-forged-resolve', 'defaced']) {
+        assert.ok(!JSON.stringify(h.fake.sends).includes(forged), `${forged} is in an email`);
+        assert.ok(!JSON.stringify(h.store.allOutbox()).includes(forged), `${forged} is in the outbox`);
+      }
+      // Its existence is not public either: the pages above were read after it was sent, and say nothing of it.
+      assert.ok(!JSON.stringify(model).includes('verified'));
       // The confirmations went to the owner with private details in them, and none of that is public.
       const outbox = JSON.stringify(h.store.allOutbox());
       assert.ok(outbox.includes('zqr7a1') && outbox.includes(REPLY_PUBLISH), 'the confirmation quotes the post and names the incident, privately');
