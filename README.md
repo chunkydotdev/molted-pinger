@@ -15,9 +15,10 @@ Your coding agent can set it up for you. You click one link in an email.
 > lists what has been verified and what has not. Read it before you rely on
 > this.
 
-![The public status page with a logo, an open incident, 90 days of history per component and the subscribe box](docs/public-status-page.png)
+![The public status page with a logo and its own accent colour, an open incident, 90 days of history per component and the subscribe box](docs/public-status-page.png)
 
-The page above is the public one, with sample data. The private page, for
+The page above is the public one, with sample data, a sample logo and a
+teal accent and glow set in the config. The private page, for
 you alone, looks like this.
 
 ![The private status page with one check down, one slow and one up](docs/status-page.png)
@@ -35,7 +36,7 @@ you alone, looks like this.
   stopped producing results.
 - A public status page for your product, on its own port. It shows only the
   checks you mark as public, under the names you choose, with 90 days of
-  daily history, your logo and colour, and the incidents you post.
+  daily history, your logo, colours and fonts, and the incidents you post.
 - Incident posts written by you, never by the monitor. Reply `publish` to
   the alert email, or use the command line.
 - Email subscribers with double opt-in. Each update you publish is emailed
@@ -149,8 +150,10 @@ page and no second port.
 | `public.description` | none | One line under the headline, at most 300 characters |
 | `public.url` | none | Your product's site, `http` or `https`. Shown as a link |
 | `public.pageUrl` | none | The address of the status page itself, `http` or `https`. Email notices link to it |
-| `public.logo` | none | A local image file, relative to the config file. PNG, SVG, WebP or JPEG, at most 200 KB. Never a URL. See "Logo and colour" |
+| `public.logo` | none | A local image file, relative to the config file. PNG, SVG, WebP or JPEG, at most 200 KB. Never a URL. See "Make it yours" |
 | `public.accent` | none | A hex colour such as `#7c3aed`, used for a thin rule along the top and for the dot beside the title when there is no logo |
+| `public.theme` | none | Colours and fonts: `background`, `text`, `muted`, `card`, `border`, `glow`, `font`, `fontFile`, `headingFontFile`. See "Make it yours" |
+| `public.customCss` | none | A local `.css` file of at most 100 KB, added after the built-in styles. Never a URL. See "Make it yours" |
 | `public.liveStates` | `true` | Show what the monitor sees. `false` shows every component as operational until you post an incident, and hides the history |
 | `public.attribution` | `true` | The footer line "Open source status page by molted.email". `false` removes it |
 | `public.subscribers.enabled` | `false` | Email subscribers. See "Email subscribers" for this and the other fields under `public.subscribers` |
@@ -250,7 +253,7 @@ It never shows:
   alerting;
 - the monitor's own incidents. An incident appears only when you post it;
 - a subscriber's address;
-- where the logo file lives on your disk.
+- where the logo, the font files and the stylesheet live on your disk.
 
 The public model is built field by field from an allowlist and is never a
 copy of the private report. A test plants one of everything private and
@@ -285,49 +288,190 @@ How it behaves:
   `id`.
 - **No password.** The public page has none, on any address, because it has
   nothing private to show. It is a separate listener with its own routes:
-  `/`, `/api/status` and `/healthz`, the logo's own path when there is a
-  logo, and with subscribers on the one route that takes the subscribe
-  form. The private page keeps its password rule.
+  `/`, `/api/status` and `/healthz`, one path each for your logo and your
+  font files when there are any, and with subscribers on the one route that
+  takes the subscribe form. The private page keeps its password rule.
 - **What you write is published.** `title`, `description`, `url`, the
   public names and the text of your posts are shown as written, escaped,
   and never turned into links or markup.
 - No script, nothing loaded from another host, and it may be indexed by
   search engines.
 
-### Logo and colour
+### Make it yours
+
+The page can carry your logo, your colours and your fonts, and beyond that
+your own stylesheet. All of it is in `pinger.config.json`, is checked when
+the monitor starts, and stops the start with an error that names the field
+when something is wrong. With none of it set, the page looks as it does out
+of the box.
 
 ```json
 "public": {
   "title": "Acme status",
   "logo": "branding/logo.svg",
-  "accent": "#7c3aed"
+  "accent": "#0d9488",
+  "theme": {
+    "background": "#ffffff",
+    "text": "#0f172a",
+    "muted": "#475569",
+    "card": "#ffffff",
+    "border": "#e2e8f0",
+    "glow": false,
+    "font": "system",
+    "fontFile": "branding/text.woff2",
+    "headingFontFile": "branding/heading.woff2"
+  },
+  "customCss": "branding/status.css"
 }
 ```
 
-- `logo` is the path of an image file, relative to the config file. Put it
-  in the `branding` directory next to the config. With Docker it has to be
-  there, because `docker-compose.yml` mounts `./branding` beside the config
-  in the container. Files in `branding/` are gitignored, apart from the
-  example.
-- PNG, SVG, WebP or JPEG, at most 200 KB. The type is read from the content
-  of the file and has to match the ending of its name.
-- **Never a URL.** The page loads nothing from another host, and that
-  includes your logo.
-- A logo that is missing, too large, outside the config's directory or not
-  the image its name says stops the start with a config error that names
-  `public.logo`. You do not get a broken image on a live page.
-- It is shown 28 pixels high beside the title, with the title as its
-  alternative text. A PNG or SVG is also used as the favicon. Without a
-  logo the page shows a dot in the accent colour.
-- The file is read once at start and served from memory at a path that
-  contains a hash of its content, so browsers may keep it for a long time
-  and a new logo gets a new address. Restart the monitor after you replace
-  the file.
-- An SVG is served so that it cannot run script or load anything, even when
-  someone opens its address directly.
-- `accent` is a hex colour. It is used for a thin rule along the top of the
-  page, and for the dot when there is no logo.
-- `branding/example-logo.svg` is a placeholder for the example config.
+**Files.** The logo, the fonts and the stylesheet are files on your disk,
+named by a path relative to the config file. Put them in the `branding`
+directory next to the config. With Docker they have to be there, because
+`docker-compose.yml` mounts `./branding` beside the config in the
+container. Files in `branding/` are gitignored, apart from the examples.
+A file has to be inside the config's directory, and **it is never a URL**.
+The page loads nothing from another host, and that includes your logo and
+your fonts. Each file is read once at start and served from memory at a
+path that contains a hash of its content, so restart the monitor after you
+replace one.
+
+**Logo.** `public.logo`, a PNG, SVG, WebP or JPEG of at most 200 KB. The
+type is read from the content of the file and has to match the ending of
+its name. It is shown 28 pixels high beside the title, with the title as
+its alternative text. A PNG or SVG is also used as the favicon. Without a
+logo the page shows a dot in the accent colour. An SVG is served so that it
+cannot run script or load anything, even when someone opens its address
+directly.
+
+**Colours.** Every colour is a hex value, `#rgb`, `#rrggbb` or `#rrggbbaa`.
+Nothing else is taken, no colour names and no functions.
+
+| Field | What it colours | Out of the box |
+|---|---|---|
+| `public.accent` | A thin rule along the top, and the dot beside the title when there is no logo. `#rgb` or `#rrggbb` | none |
+| `public.theme.background` | The page. It cannot be see-through | `#ffffff` |
+| `public.theme.text` | Text | `#0a0a0a` |
+| `public.theme.muted` | Secondary text, such as times and labels | `#737373` |
+| `public.theme.card` | The boxes that components and incidents sit in | the background |
+| `public.theme.border` | The lines around and inside those boxes | `#e5e5e5` |
+| `public.theme.glow` | The soft light behind the headline. A colour, or `false` for none | a lilac |
+
+**Fonts.** `public.theme.font` is one of four named stacks.
+
+| `font` | Text and headline |
+|---|---|
+| `default` | A sans-serif for text and a serif for the headline, from the fonts the visitor's system has |
+| `system` | The system's own interface font for both |
+| `serif` | A serif for both |
+| `mono` | A monospace for both |
+
+For a face of your own, name a font file. `public.theme.fontFile` is used
+for the text and the headline. `public.theme.headingFontFile` is used for
+the headline alone. Both are WOFF2 files of at most 300 KB each, which is
+room for one weight of a text face. The named stack stays behind the file
+as the fallback and shows until the file has loaded. Times, labels and
+figures keep their monospace.
+
+**What cannot be themed, and why.** The colours of the states are fixed.
+Green is operational, amber is degraded, red is an outage and grey is a day
+without data, on every page that runs this tool, so a visitor does not have
+to learn your page. The theme also has to leave them visible. If your
+background or your cards put text below a contrast of 4.5 to 1, or the
+green, amber or red below 3 to 1, the monitor does not start, and the error
+names the two colours and the ratio.
+
+```text
+Config error. public.theme puts the colour for outage #c8321f on the background #1f2937 at a contrast of 2.75 to 1, and a state needs at least 3 to 1 to be seen. The state colours are fixed, so choose a lighter or a darker colour behind them
+```
+
+In practice a background from white down to about `#eaeaea` works, and a
+dark one up to about `#212121`. The greys in between hide a state. The
+check looks at the named settings only. The glow and whatever your
+stylesheet does are not part of it.
+
+#### Your own stylesheet
+
+`public.customCss` names a `.css` file of at most 100 KB. Its rules are
+added to the page after the built-in ones and after the theme, so a rule of
+yours wins. This is how you get a gradient, another layout for the header,
+or a coloured edge on a component that is down.
+
+![The top of a status page with a gradient behind the headline and a coloured edge on a degraded component](docs/public-status-page-styled.png)
+
+The picture above is this config and this stylesheet, which is
+`branding/example.css` in the repository.
+
+```json
+"theme": { "glow": false, "font": "system" },
+"customCss": "branding/example.css"
+```
+
+```css
+/* A gradient behind the headline, in place of the built-in glow.
+   "display: block" brings the layer back when the config says "glow": false. */
+.hero::before {
+  display: block;
+  inset: 0;
+  filter: none;
+  border-radius: 16px;
+  background: linear-gradient(120deg, #ccfbf1 0%, #e0f2fe 55%, #ede9fe 100%);
+}
+.hero { margin-top: 20px; padding-left: 28px; padding-right: 28px; }
+
+/* A coloured edge on a component that is not operational. */
+.component[data-state="outage"] { border-left: 4px solid #c8321f; }
+.component[data-state="degraded"] { border-left: 4px solid #b7791f; }
+```
+
+Rules for the file.
+
+- **It cannot load anything from another host.** The page is sent with a
+  policy that allows its own styles, and images and fonts from the page's
+  own address, and nothing else. A line such as
+  `background: url(https://example.com/x.png)`, an `@font-face` with a
+  remote `src` or an `@import` simply does nothing. For a font, use
+  `fontFile`. This was checked once in a real browser (`STATUS.md`).
+- **It cannot contain `</style`**, in any spelling and not even inside a
+  comment, and it cannot contain tags or HTML comments. A file that does is
+  refused at start.
+- It has to be UTF-8 text.
+- It changes the public page only. The private page never changes.
+- The contrast check does not look at it. If you change a background here,
+  the states and the text staying readable is yours to check.
+
+#### Hooks for your stylesheet
+
+These names are the surface your stylesheet may rely on. They stay as they
+are from one version to the next, and a change to one of them is announced
+as a breaking change.
+
+| Selector | What it is |
+|---|---|
+| `body` | The page. `data-state` is the overall state: `operational`, `degraded`, `partial_outage`, `major_outage` or `unknown`. `class="accented"` when `public.accent` is set |
+| `main` | The wrapper, one centred column |
+| `nav.top` | The header, with `.brand` (the logo or the dot, and the title) and `a.oss` (the link to your product) |
+| `.brand .logo`, `.brand .dot` | Your logo, or the dot when there is none |
+| `.hero` | The headline area. `.hero::before` is the layer behind it that holds the glow |
+| `.hero h1` | The headline, the overall state in words |
+| `.hero .eyebrow`, `.hero .sub` | The time line above the headline, and your description under it |
+| `h2` | The heading of each section: "Current incidents", each group of components, "Past incidents", "Subscribe" |
+| `.card` | Any box |
+| `.card.component` | One component. `data-state` is `operational`, `degraded`, `outage` or `unknown` |
+| `.component .name`, `.component .state` | Its name, and its state in words with a dot before it |
+| `.days`, `.days li` | The 90 daily bars. Each `li` has one class of `operational`, `degraded`, `minor_outage`, `major_outage` or `no_data`, and `partial` on a day with partial data |
+| `.component .figure` | The uptime line under the bars |
+| `.card.post` | One incident. `data-state` is `open` or `resolved`, `data-impact` is `outage` or `degraded` |
+| `.post .title`, `.post .affects` | Its title, and the line that names the components |
+| `.post .update` | One update. `data-status` is `investigating`, `identified`, `monitoring` or `resolved` |
+| `.card.subscribe` | The subscribe box, with its `form`, `input[type=email]` and `button` |
+| `footer` | The footer |
+| `--bg`, `--fg`, `--dim`, `--line`, `--accent` | The page's colours as custom properties, which the theme sets |
+| `--ok`, `--slow`, `--down` | The state colours. Read them if you like. Changing them is on you |
+
+Anything that is not in this table can change without notice. That
+includes the other class names, the order and nesting of elements inside a
+box, and the built-in rules themselves.
 
 ### Posting incidents
 
@@ -661,8 +805,9 @@ What is proven and what is not, as of the date in `STATUS.md`.
   kept for a week and a daily summary for 90 days. The uptime figures on
   the pages are what this one monitor saw, nothing more.
 - **Not a full status page product.** No scheduled maintenance, no
-  per-component subscriptions, no RSS or webhooks, no themes beyond a logo
-  and one colour, one page per install.
+  per-component subscriptions, no RSS or webhooks, one page per install.
+  The confirm and unsubscribe pages cannot be themed, because they are
+  Molted's.
 - **Not a pager.** It sends email, to one address. No SMS, no on-call
   rotation, no escalation to a second person.
 - **Not a general check runner.** HTTP and HTTPS only in v1. No TCP, DNS,
@@ -678,7 +823,9 @@ npm install          # typescript and @types/node, nothing else
 npm test             # node:test, no network, against the fake Molted server
 npm run typecheck
 node test/preview-public.ts > /tmp/pinger-public.html   # the public page with sample history and posts, to open in a browser
-node test/preview-public.ts --logo --subscribe > /tmp/pinger-public.html   # the same with the example logo and the subscribe box
+node test/preview-public.ts --theme --subscribe > /tmp/pinger-public.html   # with the example logo, a teal accent and glow, and the subscribe box
+node test/preview-public.ts --css > /tmp/pinger-public.html                 # with branding/example.css, the gradient
+node test/preview-public.ts --dark > /tmp/pinger-public.html                # a dark theme
 ```
 
 How to contribute is in `CONTRIBUTING.md`. Rules for contributors and agents are in `CLAUDE.md`. The design is in

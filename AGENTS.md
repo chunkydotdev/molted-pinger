@@ -383,20 +383,30 @@ any of them.
    summary.
 7. **Is there a logo, a brand colour and a link to the product?** All
    optional. Ask for the logo as a file. A URL does not work.
+8. **Should the page look like their product?** Optional. Ask "Do you want
+   the status page in your own colours and fonts, or is the built-in look
+   fine?" If they want their own, ask for the colours as hex values
+   (background, text, and optionally secondary text, cards and borders),
+   for a font as a WOFF2 file or one of `system`, `serif` and `mono`, and
+   whether they have a stylesheet of their own for it. See "A theme" in
+   P2. If they do not care, set none of it.
 
 You may decide these yourself and say what you chose.
 
 - The `id` of a check. It is never shown publicly.
 - Whether to add a `description`. Propose one line and let them change it.
 - The order of the checks in the file, which is the order on the page.
-- To leave out `accent` and `logo` when the developer has no preference.
-  The page then shows a plain dot beside the title.
+- To leave out `accent`, `logo`, `theme` and `customCss` when the
+  developer has no preference. The page then has the built-in look, with a
+  plain dot beside the title.
 
 Never decide these yourself.
 
 - Which checks are public, their public names, and the title.
 - Switching subscribers on, and any of the numbers under
   `public.subscribers`.
+- The colours and fonts of a theme. Do not derive them from the
+  developer's website on your own. Ask.
 - The text of an incident post.
 
 ### P2. Write the public section
@@ -435,6 +445,8 @@ In this example the website and the API are public. The queue check has no
 | `public.pageUrl` | no, but set it with subscribers | The address of the status page itself. Email notices link to it |
 | `public.accent` | no | A hex colour such as `#7c3aed`. A thin rule along the top, and the dot beside the title |
 | `public.logo` | no | A local image file, see below |
+| `public.theme` | no | Colours and fonts, see "A theme" below |
+| `public.customCss` | no | A local `.css` file, see "A theme" below |
 | `public.liveStates` | no, default `true` | See question 4 in P1 |
 | `public.attribution` | no, default `true` | The footer line "Open source status page by molted.email". `false` removes it |
 | `public.subscribers` | no | See P3 |
@@ -468,6 +480,64 @@ nothing from another host.
   from their website on your own.
 - `branding/example-logo.svg` is a placeholder for the example config. Do
   not put it on a real page.
+
+**A theme.** Optional, and only with the values the developer gave you in
+question 8. Leave the whole section out otherwise.
+
+```json
+"public": {
+  "title": "Acme status",
+  "accent": "#0d9488",
+  "theme": {
+    "background": "#ffffff",
+    "text": "#0f172a",
+    "muted": "#475569",
+    "card": "#ffffff",
+    "border": "#e2e8f0",
+    "glow": false,
+    "font": "system"
+  }
+}
+```
+
+| Field under `public.theme` | Value |
+|---|---|
+| `background`, `text`, `muted`, `card`, `border` | A hex colour, `#rgb`, `#rrggbb` or `#rrggbbaa`. `muted` is the secondary text. `background` cannot be see-through |
+| `glow` | The soft light behind the headline. A hex colour, or `false` for none |
+| `font` | `default`, `system`, `serif` or `mono` |
+| `fontFile` | A WOFF2 file of at most 300 KB, for the text and the headline |
+| `headingFontFile` | A WOFF2 file of at most 300 KB, for the headline alone |
+
+- Every field is optional. No colour names, no `rgb()`, nothing but hex.
+- Font files and the stylesheet follow the rules of the logo. They are
+  local files inside the config's directory, in `branding/` with Docker,
+  and never a URL. A font from a font service has to be downloaded by the
+  developer as a WOFF2 file first. Do not fetch one yourself.
+- **The state colours cannot be changed**, and the theme must leave them
+  visible. A background or card that puts text under a contrast of 4.5 to 1,
+  or the green, amber or red of the states under 3 to 1, is a config error
+  that names both colours and the ratio. Do not work around it. Show the
+  developer the sentence and ask for another colour. A dark background
+  needs `text` and `muted` set as well.
+
+```json
+{
+  "error": "config_invalid",
+  "message": "public.theme gives the text colour #0a0a0a on the background #0b0f14 a contrast of 1.03 to 1, and text needs at least 4.5 to 1. That is the built-in text colour. Set public.theme.text to one that can be read on it"
+}
+```
+
+- `public.customCss` is the path of the developer's own `.css` file, at
+  most 100 KB. It is added after the built-in styles. Use it only when the
+  developer gives you a stylesheet or asks for something the named fields
+  cannot do, such as a gradient. `README.md` lists the selectors it may rely
+  on under "Hooks for your stylesheet", and `branding/example.css` is a
+  worked example.
+- A stylesheet cannot load anything from another host. A remote `url(...)`
+  or an `@import` in it does nothing, by design. Tell the developer so if
+  their file has one.
+- A stylesheet that contains `</style`, a tag or an HTML comment is refused.
+- None of this changes the private page.
 
 Check your work. This loads the config, reads the logo and runs every check
 once. It sends nothing.
@@ -625,7 +695,7 @@ Both bind to `127.0.0.1` with plain Node (`PINGER_HOST`,
 host. The log line `public_started` on stderr confirms the public listener.
 
 ```json
-{"at":"2026-12-01T17:59:49.699Z","event":"public_started","url":"http://127.0.0.1:8378","components":2,"logo":"yes","subscribers":"on"}
+{"at":"2026-12-01T17:59:49.699Z","event":"public_started","url":"http://127.0.0.1:8378","components":2,"logo":"yes","theme":"no","subscribers":"on"}
 ```
 
 `"subscribers":"on, waiting for setup"` means the config switches
@@ -1013,6 +1083,9 @@ working unless you or the developer opened the hostname.
 | You see | Do |
 |---|---|
 | `Config error. public.logo ...` | The sentence says what is wrong with the file. The logo is a PNG, SVG, WebP or JPEG of at most 200 KB inside the config's directory, in `branding/` with Docker. It is never a URL. Without a file from the developer, remove `public.logo` |
+| `Config error. public.theme ... a contrast of ...` | The colours the developer chose hide text or a state. Show them the sentence and ask for another colour. The state colours cannot be changed |
+| `Config error. public.theme.fontFile ...` or `public.customCss ...` | The sentence says what is wrong with the file. Fonts are WOFF2 of at most 300 KB, the stylesheet is `.css` of at most 100 KB, both local files inside the config's directory |
+| A font or an image named in the developer's stylesheet does not show | The page loads nothing from another host. Use `public.theme.fontFile` for a font and `public.logo` for the logo |
 | `setup` exits 0 with subscribers on and prints no `subscribers` step | The config did not load, and `setup` skipped subscribers without saying so. Run `check --json`, fix what it reports, run `setup` again |
 | An `incident` command says `needs the environment variable X, which is not set` | Run it with `node --env-file-if-exists=.env src/cli.ts incident ...`, so the config can be read the way the monitor reads it |
 | With Docker, a change to `pinger.config.json` or `.env` has no effect | Recreate the container with `docker compose up -d --force-recreate pinger`. A plain restart can keep the old file |

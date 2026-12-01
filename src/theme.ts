@@ -231,6 +231,8 @@ function themeCss(t: ThemeConfig): string {
   if (t.muted !== null) vars.push(`--dim: ${t.muted};`);
   if (t.border !== null) vars.push(`--line: ${t.border};`);
   if (vars.length > 0) rules.push(`:root { ${vars.join(' ')} }`);
+  // The mark in the footer is a disc in the text colour with the background showing through.
+  if (t.background !== null) rules.push('footer svg path { fill: var(--bg); }');
   if (t.card !== null) rules.push(`.card { background: ${t.card}; }`);
   if (t.glow === false) {
     rules.push('.hero::before { display: none; }');

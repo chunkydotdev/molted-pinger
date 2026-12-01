@@ -70,9 +70,33 @@ Last updated: 2026-12-01
   "Limits" section. A new test loads every example config, and every whole
   config shown in `README.md` and `AGENTS.md`, through the real loader, and
   checks `.env.example` against the variables the commands and the compose
-  file read. 434 tests in all at this slice. Every logo guard and the three
-  new leak guard plants were broken on purpose, 22 changes in all, and each
-  was seen to fail (`docs/design.md`, "Logo").
+  file read. Every logo guard and the three new leak guard plants were
+  broken on purpose, 22 changes in all, and each was seen to fail
+  (`docs/design.md`, "Logo").
+- **A theme for the public page (2026-12-01, #18):** built. `public.theme`
+  takes hex colours for the background, text, secondary text, cards and
+  borders, a colour or `false` for the glow, one of four named font stacks
+  and WOFF2 font files of at most 300 KB. `public.customCss` names a local
+  stylesheet of at most 100 KB that is appended to the page's own styles.
+  The state colours are fixed, and a theme that puts text under 4.5 to 1
+  or the green, amber or red of the states under 3 to 1 is a config error.
+  The page's policy lets nothing in from another host, whatever a
+  stylesheet asks for. The markup has documented hooks, listed in the
+  README. 511 tests in all at this slice. Every guard was broken on
+  purpose, 42 changes in all, and each was seen to fail (`docs/design.md`,
+  "Theme").
+- **Checked in a real browser for the theme, once, in headless Chrome:**
+  a page whose stylesheet names an `@import`, an image and a font on
+  another origin sent no request there, and a copy of the page without the
+  policy did ask for the image and the font. The other origin was a second
+  listener on the same machine. The example stylesheet with its gradient,
+  a lightly themed page and a dark theme were each rendered and looked at.
+- **Not verified for the theme:** no real font file was ever loaded. The
+  fonts in the tests have a valid header and no glyphs. No themed page was
+  looked at in another browser or on a phone. "No data" and the light red
+  of a day with a few failures are not part of the contrast rule
+  (`docs/design.md` says why). Nothing a stylesheet does is checked for
+  contrast.
 - **How the docs of #18 were checked:** every command and JSON shape in the
   public path of `AGENTS.md` was produced by the real commands against the
   in-repo fake Molted and a local target (`setup` in its three outcomes,

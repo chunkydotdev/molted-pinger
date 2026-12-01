@@ -84,3 +84,10 @@ test('.env.example names every variable the commands and the compose file read, 
     assert.match(line, /^[A-Z][A-Z0-9_]*=$/, `a line that is not a comment sets a value: ${line.split('=')[0]}`);
   }
 });
+
+test('the stylesheet shown in README.md is the example file in the repository', () => {
+  const shown = /```css\n([\s\S]*?)```/.exec(read('README.md'))?.[1];
+  const file = read('branding/example.css');
+  assert.ok(shown, 'README.md shows a stylesheet');
+  assert.equal(shown, file.slice(file.indexOf('/* A gradient')), 'the worked example and the file are the same rules');
+});

@@ -9,18 +9,30 @@
 // after using the box, or `--logo` for the page with the example logo. A file opened from
 // disk has no listener to ask for the image, so `--logo` writes it into the page itself.
 // The real page never does that: it names a path on its own listener.
+//
+// `--theme` is a lightly themed page: the example logo, a teal accent and a teal glow.
+// `--css` adds the example stylesheet (branding/example.css) with its gradient, and
+// `--dark` is a dark theme, to see that the state colours hold on it.
 import { join } from 'node:path';
 import { parseConfig } from '../src/config.ts';
 import { publishPost, updatePost } from '../src/posts.ts';
-import { SUBSCRIBE_ANSWER_PAGE, buildPublicStatus, renderPublicPage } from '../src/public.ts';
+import { SUBSCRIBE_ANSWER_PAGE, buildPublicStatus, pageStyleOf, renderPublicPage } from '../src/public.ts';
 import { DAY_MS, Store, dayStartMs, utcDay } from '../src/store.ts';
 import { fill } from './days.ts';
 
 const now = Date.now();
 const ago = (n: number) => utcDay(now - n * DAY_MS);
+const has = (flag: string) => process.argv.includes(flag);
+const look = {
+  accent: has('--theme') || has('--css') ? '#0d9488' : has('--dark') ? '#2dd4bf' : '#7c3aed',
+  ...(has('--logo') || has('--theme') || has('--css') || has('--dark') ? { logo: 'branding/example-logo.svg' } : {}),
+  ...(has('--dark') ? { theme: { background: '#0b0f14', text: '#f1f5f9', muted: '#a8b3c2', card: '#11161d', border: '#ffffff24', glow: '#2dd4bf', font: 'system' } }
+    : has('--css') ? { theme: { glow: false, font: 'system' }, customCss: 'branding/example.css' }
+    : has('--theme') ? { theme: { glow: '#5eead4' } } : {}),
+};
 const config = parseConfig({
   alertTo: 'dev@example.com',
-  public: { title: 'Acme status', description: 'Live state of the Acme website and API.', url: 'https://acme.example/', accent: '#7c3aed', ...(process.argv.includes('--logo') ? { logo: 'branding/example-logo.svg' } : {}), subscribers: { enabled: process.argv.includes('--subscribe') } },
+  public: { title: 'Acme status', description: 'Live state of the Acme website and API.', url: 'https://acme.example/', ...look, subscribers: { enabled: process.argv.includes('--subscribe') } },
   checks: [
     { id: 'web', name: 'Web', url: 'https://acme.example/', public: { name: 'Website' } },
     { id: 'api', name: 'API', url: 'https://api.acme.example/health', public: { name: 'API', group: 'Platform' } },
@@ -71,5 +83,5 @@ if (process.argv.includes('--subscribe')) {
 const status = buildPublicStatus({ config, store, now });
 const logo = config.public!.logo;
 const inline = (html: string) => (logo ? html.replaceAll(`"${logo.path}"`, `"data:${logo.contentType};base64,${logo.body.toString('base64')}"`) : html);
-process.stdout.write(process.argv.includes('--answer') ? SUBSCRIBE_ANSWER_PAGE : process.argv.includes('--json') ? JSON.stringify(status, null, 2) + '\n' : inline(renderPublicPage(status)));
+process.stdout.write(process.argv.includes('--answer') ? SUBSCRIBE_ANSWER_PAGE : process.argv.includes('--json') ? JSON.stringify(status, null, 2) + '\n' : inline(renderPublicPage(status, pageStyleOf(config.public!))));
 store.close();
