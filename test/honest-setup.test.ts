@@ -8,7 +8,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { FakeMolted } from './fake-molted.ts';
 import { makeConfig, startTarget, tmpDir } from './helpers.ts';
-import { runDoctor, runSetup } from './setup-run.ts';
+import { assertReadyAgrees, runDoctor, runSetup } from './setup-run.ts';
 import { configWarnings, reservedMailDomain } from '../src/config.ts';
 
 const CLI = join(import.meta.dirname, '..', 'src', 'cli.ts');
@@ -229,7 +229,14 @@ test('doctor sees a monitor that runs, and after a clean stop it says so at once
     let stdout = '';
     child.stdout.on('data', (d) => { stdout += d; });
     const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('doctor did not exit')); }, 15_000);
-    child.on('close', (code) => { clearTimeout(timer); resolve({ code, report: JSON.parse(stdout) }); });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      try {
+        const report = JSON.parse(stdout);
+        assertReadyAgrees(report, code, 'doctor');
+        resolve({ code, report });
+      } catch (err) { reject(err); }
+    });
   });
   // The one process this test starts, stopped by its own pid.
   const monitor = spawn(process.execPath, [CLI, 'run'], { env, stdio: ['ignore', 'ignore', 'pipe'] });

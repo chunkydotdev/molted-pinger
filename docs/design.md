@@ -268,7 +268,8 @@ The steps of `setup`:
 
 Output is JSON with `ready`, `steps[]` (`id`, `status`, `owner` agent or
 human, `why`, `do`) and `next`. Step ids are `credentials`, `plan` and
-`test_alert`. Statuses are `done`, `todo`, `waiting`, `blocked`, `warning`
+`test_alert`, and `molted_base_url` in front of them when that variable is
+set. Statuses are `done`, `todo`, `waiting`, `blocked`, `warning`
 and `error`. Exit code 0 when ready, 2 when waiting on the human, 1 on error.
 The report never contains the key or the password.
 
@@ -279,7 +280,8 @@ another take-over email.
 
 `doctor` is read-only (it only sends GET requests to Molted) and adds local
 facts: config valid, each check run once, daemon running (a heartbeat in the
-database younger than 30 seconds), outbox depth and last send error. A check
+database younger than 30 seconds, and not marked as a clean stop), outbox
+depth and last send error. A check
 that fails during doctor is a `warning`, not an error: the endpoint may really
 be down. `doctor` lists what it did not look at in `notChecked` (whether mail
 reaches the inbox, and the Cloudflare Tunnel).
@@ -287,6 +289,79 @@ reaches the inbox, and the Cloudflare Tunnel).
 Other commands: `run` (the daemon: scheduler, notifier, reply poller, HTTP
 server), `check` (run every check once and print results, no alerts),
 `test-alert`.
+
+### Warnings: what works and is probably not meant
+
+Added on 2026-12-01 after a fresh agent set the public page up from
+`README.md` and `AGENTS.md` alone, against a stand-in for Molted. The tool
+passed three things in silence. Each is now a step with the status
+`warning`. A warning never changes `ready` or the exit code and `next`
+never points at it, because tests and demos do all three on purpose. So
+the docs tell an agent to read every step that is not `done`, also after
+exit code 0.
+
+**An alert address that cannot receive mail.** `reservedMailDomain` in
+`src/config.ts` knows `example.com`, `example.net` and `example.org` with
+everything under them, the top-level names `.example`, `.test`, `.invalid`
+and `.localhost`, and `localhost` itself. For such an `alertTo`, the
+`test_alert` step of `setup` and the `config` step of `doctor` are a
+`warning` that says mail to it reaches nobody and what to change, and
+`check` prints the same under `warnings` and on stderr. The config loader
+does not refuse the address. With a claim link, where the sign-up address
+is such an address, the `do` of the waiting `plan` step, and so `next.do`,
+also says to ask for a real `alertTo`, as long as the alerts would go to a
+reserved address. After the claim the `test_alert` step carries it.
+`setup` still sends the test alert to the reserved address, as before.
+
+What it does not cover. It is a list of names, not a check that an inbox
+exists. A typo on a real domain, a domain without mail, a full mailbox
+and an address that belongs to someone else all pass as `done`. After the
+claim the reminder is in a `warning` step, and `next` is `null` while it
+is there, so an agent that reads only `next` misses it. Whether production
+Molted accepts or refuses a send to a reserved address was not looked at.
+The fake accepts it.
+
+**Subscribers without `public.pageUrl`.** `configWarnings` in
+`src/config.ts` returns it, `check` prints it, and `doctor` has a
+`page_url` step for it. Notices then carry no link, which is correct and
+is the right state while the hostname does not exist.
+
+What it does not cover. It does not look at the address at all. A
+`pageUrl` that is set and wrong, that points at the private port, or that
+nobody can reach yet gives no warning. `setup` does not print it.
+
+**A run that talks to a stand-in.** When `MOLTED_BASE_URL` resolves to
+anything but the default, the first step of `setup` and of `doctor` is
+`molted_base_url`, on every way out of `setup`. It names the host and port
+only, because a base URL can carry a password or a token. A claim link
+printed in such a run is whatever that server returned and is left as it
+is. `.env.example`, the usage text and the README table now all name the
+variable, described as for testing, and `test/examples.test.ts` fails when
+one of the three places has a variable the others lack, or when the code
+reads a variable from the environment that the usage text does not name.
+
+What it does not cover. `check`, `test-alert`, `incident` and `run` do not
+say it. `run` logs no line about it. A stand-in reached by other means,
+such as a hosts entry or a proxy for the real name, is invisible to it.
+The variable test knows two names it lets pass on purpose
+(`PINGER_REPLY_POLL_SECONDS`, which only tests shorten, and Node's own
+`NODE_TEST_CONTEXT`), and it finds a read only when the code spells it
+`env.NAME`.
+
+**A clean stop.** `run` marks its last heartbeat as stopped when it ends
+on SIGINT or SIGTERM, and `doctor` then says "The monitor is not running.
+It was stopped at" with the time, at once. Before, it said "The monitor
+is running." for up to 30 seconds after a stop, which is what an agent
+sees when it starts the monitor for a short check and stops it again.
+
+What it does not cover. A monitor that is killed or crashes writes no
+mark, so `doctor` still calls it running for up to 30 seconds. `doctor`
+reads the database of its own data directory. It says nothing about a
+second monitor with another data directory.
+
+Each of these has a test that was seen to fail, and each guard was broken
+on purpose once more after it was built (eight changes, each caught), in
+`test/honest-setup.test.ts` and `test/examples.test.ts`.
 
 ## Status page and auth
 
@@ -1655,12 +1730,80 @@ were queued and not sent are cancelled in the same transaction.
   3 email notices had already been sent and cannot be recalled.", "2 of 7
   email notices had already been sent and cannot be recalled. The other 5
   were cancelled.", or nothing when the page has no subscribers.
-- The confirmation of `publish`, `update` and `resolve` now says when the
-  notices leave and to how many people: "Subscribers get this by email in 2
-  minutes, at about 2026-12-01 10:04 UTC. The list has 212 confirmed
-  subscribers. Reply undo before then to take it back and send nothing."
-  The count is read from Molted every 10 minutes and when a list is read.
-  The command line prints the same sentence under `notices`.
+- The confirmation of `publish`, `update` and `resolve` says when the
+  notices leave and what is known about who gets them: "Subscribers get
+  this by email in 2 minutes, at about 2026-12-01 10:04 UTC. At the last
+  check, 3 minutes ago, 212 addresses had confirmed. The list is read
+  again when the notices leave, and every address that has confirmed by
+  then gets one. Reply undo before then to take it back and send nothing."
+  The command line prints the same sentence under `notices`. See "What a
+  confirmation says about who gets it" below.
+- When the notices were queued for nobody, `undo` says "The list was read
+  when the hold ended and no address had confirmed then, so no email went
+  out." That comes from the stored run of the update, which holds what the
+  list said at that moment, and not from a count.
+
+### What a confirmation says about who gets it
+
+The first version said "Nobody has confirmed a subscription yet, so no
+email goes out." when the stored count was zero. The count is a reading
+the monitor refreshes every 10 minutes. In the docs test of 2026-12-01 an
+agent got that sentence seconds after `doctor` had shown one confirmed
+address, and two minutes later a notice went out. The rule since then
+is this.
+
+**No sentence built from a stored count states as a fact that nobody will
+be emailed.** `confirmedText` in `src/subscribers.ts` is the one place
+that turns a count into words, and it always gives the count with its age
+("At the last check, 3 minutes ago, no address had confirmed"). The
+sentence after it says that the list is read again when the notices
+leave. A count that was never read is "The number of confirmed addresses
+has not been read from Molted yet, so how many people get it is not
+known".
+
+Where the count comes from.
+
+- **By reply.** The reply reader holds the key and is about to answer, so
+  it reads the list's two counts from Molted first (`readSubscriberStats`,
+  one GET) and the answer says "just now". When that read fails, the
+  answer uses the stored count with its age, or says it was never read.
+- **On the command line.** `incident` is documented as needing no Molted
+  key and making no call, and that stays so. It prints the stored count
+  with its age. `doctor` is the command for a fresh one.
+- **In `doctor`.** It has read the counts a moment before it builds the
+  `notices` step, and uses those.
+
+**An update inside its hold is visible in `doctor`.** Before, the two
+minutes between a publish and its notices showed as "0 waiting", with no
+sign that mail was about to leave. `noticeHealth` now also returns
+`held`: how many published updates still owe their notices and have none
+queued, when the hold of the oldest ends, and the count with the time it
+was read. The `notices` step puts that first in its sentence and stays
+`done`, because a hold is normal. When the hold has ended and the notices
+are still not queued, the sentence says that the monitor may not be
+running. The public page and its JSON are not changed. Their `notices`
+is about queued notices only, and a visitor is not told about a normal
+hold.
+
+What these do not cover.
+
+- The fresh count by reply is fresh at the moment of the answer. Someone
+  can still confirm or leave in the two minutes after it. The sentence
+  says so and cannot do more.
+- The count on the command line is as old as the monitor's last read, and
+  older than 10 minutes when the monitor is not running. It carries its
+  age, and nothing warns when that age is large.
+- The count is Molted's `subscriberCount`. An address on the list that
+  Molted suppresses still counts and gets no notice, so the number can be
+  higher than the emails that leave.
+- `held` counts updates, not emails. Its `recipients` is every confirmed
+  address, the same for each update, and says nothing about the budgets
+  or the reserve that may hold the emails back after the hold.
+- An update older than a day is never emailed and is not in `held`.
+- Nothing of this has run against production Molted.
+
+The tests are in `test/notice-honesty.test.ts`. Each was seen to fail
+first, and three further changes that break the rule were each caught.
 
 Two minutes is short for email. Replies are read once a minute, and mail
 takes its time. The last look in step 2 above catches an `undo` that has

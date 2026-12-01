@@ -9,7 +9,7 @@ Last updated: 2026-12-01
   SQLite store, Molted client, outbox notifier, reply commands, `setup`,
   `doctor`, `run`, `check`, `test-alert`, status page, Dockerfile, compose
   file with an optional Cloudflare Tunnel profile, CI workflow.
-- **Tested:** 562 tests with `node:test` (99 when v1 was built), all against the in-repo fake Molted
+- **Tested:** 580 tests with `node:test` (99 when v1 was built), all against the in-repo fake Molted
   server and local HTTP servers. No test touches the network. The Docker
   image was built once locally and its `--help`, `check`, bind refusal and
   SQLite access as the `node` user were run by hand.
@@ -109,11 +109,38 @@ Last updated: 2026-12-01
   was looked at once in headless Chrome at 1100 pixels with the sample
   page, as an SVG. No PNG, WebP or JPEG logo was looked at in a browser,
   and no favicon in a browser tab.
-- **NOT DONE of #18: the fresh-agent run and the live run.** No agent that
-  has only `README.md` and `AGENTS.md` has yet set up a public page, and
-  nothing of the public page has run against production Molted. No
-  subscription, no confirmation, no publish by reply, no notice and no
-  resolve. That run needs a person and is the next step.
+- **The fresh-agent run of #18: done on 2026-12-01, against a stand-in.**
+  A fresh agent that had only `README.md` and `AGENTS.md` completed the
+  public status page path (the monitor, the public page, subscribers, a
+  published incident and its notice) against a stand-in for Molted. It
+  reported where the docs made it guess and where the tool said something
+  untrue. Those findings are fixed (next point). This was not a run
+  against production.
+- **The findings of that run, fixed (2026-12-01):** the answer to a
+  publish no longer states a stored subscriber count as a fact. It gives
+  the count with its age and says the list is read again when the notices
+  leave, and the reply reader asks Molted first. `doctor` shows an update
+  inside its hold. An `alertTo` on a domain reserved for examples and
+  tests, subscribers without `public.pageUrl` and a run with
+  `MOLTED_BASE_URL` set are each a `warning` step that does not change
+  `ready` or the exit code. `MOLTED_BASE_URL` is in `.env.example`, the
+  usage text and the README table, kept in step by a test. `doctor` says
+  a cleanly stopped monitor is stopped at once. In `AGENTS.md`, `.env` is
+  created before the first `setup`, with what may be read and when, there
+  is a sanctioned short run of the monitor that stops the exact process
+  it started, and the path says what to do about a colour named in words,
+  a hostname that does not exist yet, a tunnel beside plain Node, a test
+  of the subscribe form and the private page without a password. Every
+  new check was seen to fail first, and `docs/design.md` says what each
+  does not cover ("Warnings" and "What a confirmation says about who gets
+  it"). 580 tests in all. The commands and JSON in the changed parts of
+  the docs were produced by the real commands against the in-repo fake.
+  The Docker forms and the Cloudflare steps were again not run, and the
+  rule that a later line in `.env` wins was checked with Node only.
+- **NOT DONE of #18: the live run.** Nothing of the public page has run
+  against production Molted. No subscription, no confirmation, no publish
+  by reply, no notice and no resolve. That run needs a person and is the
+  next step.
 - **Three faults found while checking the docs against the tool, fixed
   (2026-12-01, #18):** `setup` used to treat a config that did not load as
   a config that was not there, skipped the subscriber step and exited 0. It
@@ -265,9 +292,8 @@ the first build on 2026-11-27 and runs on every push and pull request.
 
 ## Next
 
-1. The rest of #18: a fresh agent that has only `README.md` and `AGENTS.md`
-   sets up a public page with subscribers, then a live run against
-   production Molted (subscribe, confirm, a forced outage, publish by
-   reply, the notice received, resolve). Both are recorded here when done.
-   The live run needs a person.
+1. The rest of #18: a live run against production Molted (subscribe,
+   confirm, a forced outage, publish by reply, the notice received,
+   resolve). It is recorded here when done. The live run needs a person.
+   The fresh-agent run is done, against a stand-in (see above).
 2. Deferred scope is filed as #4 to #11.
