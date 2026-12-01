@@ -27,6 +27,41 @@ maintainers. Nothing here has been run against production yet.
 | An agent key that reaches the whole workspace can create the list, the template and the journey and activate it. No person is needed for any of it. | Reference, Email Lists, Templates and Journeys | 2026-12-01 |
 | Confirm and unsubscribe pages are Molted's own pages. They do not carry the status page's branding and do not link back to it. | Confirmed with Molted | 2026-12-01 |
 
+## What the build added (#16)
+
+From the public reference, by section. The fake in `test/fake-molted.ts`
+implements these. None was seen live.
+
+| Fact | Checked | Date |
+|---|---|---|
+| Lists, templates and journeys are called on the base URL the pinger already uses, with the same key: `/v1/agent/lists...`, `/v1/templates...`, `/v1/journeys...`. Writes need a key that reaches every mailbox with a write-level scope. | Reference, Email Lists, Template Management, Journey Orchestration | 2026-12-01 |
+| Creating a list with a name that a list which is not archived already has is a 409 `list_name_conflict`. Archiving a list has no undo. A list read carries `subscriberCount`. | Reference, Email Lists | 2026-12-01 |
+| List stats carry `subscriberCount`, `pendingCount` and `unsubscribedCount`. The subscriber read returns subscribers with their status. | Reference, List Analytics and Subscriber Management | 2026-12-01 |
+| An address that unsubscribed from a double opt-in list and subscribes again is opened as `pending` and gets a new confirmation, once per pending state. | Reference, Subscriber Management | 2026-12-01 |
+| A new journey is a `draft`. Steps are added, then it is set `active`. A step cannot be added to an active journey. A `send` step names its template in `config.templateId`. A journey takes optional `triggerConditions`. | Reference, Journey Orchestration | 2026-12-01 |
+| A template is created with `content` and `autoPublish: true` in one call, and the answer has `publishResult`. A template can be read by its slug. A variable that is used and not declared fails the lint. A transactional template needs no unsubscribe wording. | Reference, Template Management and Linting Rules | 2026-12-01 |
+| A send to a suppressed address is blocked with the reason `suppressed`. The limit reasons are `hourly_limit_exceeded`, `daily_limit_exceeded` and `monthly_limit_exceeded`. | Reference, Policy Rules Evaluated | 2026-12-01 |
+
+How the pinger is built so that it does not depend on details the reference
+leaves open:
+
+- It validates an address itself, strictly, before it calls the subscribe
+  route, and never passes on text it has not checked.
+- It limits and budgets the subscribe box itself and relies on no limit at
+  Molted for that.
+- After activating the journey, `setup` reads it back and reports success
+  only when it is active, listens for the list, and has its send step.
+- A read that answers 404 and a read that answers with an empty body both
+  mean "there is no such thing".
+- It decides whether the template is published from `publishResult` and
+  from a later read (`currentVersionId` set, `status` `active`).
+- It filters the subscriber read by `status` itself and reads it in
+  overlapping pages of at most 200.
+- It does not expect the list to show that someone used the unsubscribe
+  link of a notice. It learns that from a notice blocked as `suppressed`,
+  and then unsubscribes the address from the list itself.
+- It counts its own budgets in UTC clock hours and days.
+
 ## Assumptions (not settled)
 
 1. That the whole flow works in production: template, journey, the pending
@@ -37,6 +72,24 @@ maintainers. Nothing here has been run against production yet.
 4. That a status notice counts as transactional mail where the page owner
    lives. Subscribers asked for exactly these emails and confirmed. It is the
    owner's call.
+5. That the event's payload carries the list id under `listId` and the link
+   under `confirmationUrl`, that `triggerConditions` of `{ "listId": ... }`
+   limits the journey to that list, and that the template of the send step
+   gets `{{confirmationUrl}}` from the event. Confirmed with Molted, not
+   seen live.
+6. That the workspace's mailbox lets a journey send go straight out. If its
+   policy holds sends for a person's approval, every confirmation email
+   would wait for the owner in the Molted app.
+7. That an inline body is sent as written when the owner's update text
+   happens to contain something shaped like a template variable.
+8. That one subscribe call leads to at most one confirmation email, and
+   that a confirmation which meets a send limit is sent by Molted later
+   rather than dropped. The second is why the subscribe box stops calling
+   Molted once a limit was reported.
+9. That Molted counts send limits per UTC clock hour and day. If the
+   windows were rolling, the pinger's budgets would still hold, and
+   "continues next hour" on the page could be early.
+10. That the confirm link opens for a person who is not signed in to Molted.
 
 ## What this means for the design
 
@@ -70,3 +123,10 @@ is where subscribers live, and the pinger sends the notices itself.
    unsubscribe from a notice stops all mail from that workspace to that
    address, and a new Free workspace can send 20 emails a day in its first
    week, so a page with many subscribers needs a paid plan.
+
+Built as written, with three refinements (`docs/design.md`, "Subscribers").
+The dedupe key carries a hash of the address instead of the address, so it
+stays under 255 characters for any address. A notice that was blocked gets
+`:a<n>` appended for its next try, because a blocked send uses its key up.
+And when Molted reports that a workspace limit is used up, the subscribe box
+stops calling Molted until the window ends.

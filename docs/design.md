@@ -331,7 +331,9 @@ is never passed on.
 
 A `public` section in the config switches on a second page that anyone may
 read: the state of the parts of a product, by the names the owner chose, and
-the incidents the owner posts to it. Email subscribers are not built yet.
+the incidents the owner posts to it. With `public.subscribers.enabled` it also
+has a subscribe box and emails subscribers about each update (see
+"Subscribers").
 
 Without the section nothing changes: no listener, no log line, and the
 variables below are not read.
@@ -476,6 +478,9 @@ Its own listener with its own route table, in `src/public.ts`.
 - `GET /` is the page, `GET /api/status` is the model above as JSON, and
   `GET /healthz` answers `{"ok":true}`. `HEAD` works on all three. Any other
   path is 404 and any other method is 405. Paths are matched exactly.
+- One route takes input, `POST /subscribe`, and only while the subscribe box
+  is shown (see "Subscribers"). With subscribers off it does not exist and a
+  POST gets the same 405 as before.
 - No password and no bind guard, on any address. It can only serve a public
   model, so there is nothing to gate. The private server keeps its rule
   unchanged.
@@ -501,8 +506,9 @@ no recovery closes one.
 impact (`outage` or `degraded`), an optional link to the monitor incident it
 was written about, and a list of updates. An update has an id, a status
 (`investigating`, `identified`, `monitoring`, `resolved`), text and a time. A
-post is open until it has a `resolved` update. Updates are never edited or
-deleted in this slice, and neither are posts.
+post is open until it has a `resolved` update. Updates and posts are never
+edited. The newest update can be taken back with `undo` (see "Subscribers",
+Undo).
 
 **Storage.** Three tables in the same SQLite file: `public_posts`,
 `public_post_components` and `public_post_updates`.
@@ -522,10 +528,11 @@ deleted in this slice, and neither are posts.
 - **For the subscriber slice.** Every update has a stable id and an
   `announced_at` column that is NULL until someone has told subscribers
   about it. "Not announced yet" is `WHERE announced_at IS NULL ORDER BY id`,
-  with an index for it. Nothing reads or writes that column today. One thing
-  the next slice has to decide: updates that exist before it ships are all
-  NULL, and it must mark them as announced when it first runs, or it would
-  email old news.
+  with an index for it. The subscriber slice uses it, and changed one thing:
+  the column is NULL only while an update still owes its notices. Updates
+  that existed before that slice are stamped on the first start, and an
+  update published with notices off is stamped when it is stored
+  ("Subscribers", History is never emailed).
 
 **The reply commands.** Read from the first non-empty line of a reply in the
 incident's thread, like every other command:
@@ -827,8 +834,8 @@ The four facts about it:
    in all 20. They can only reach the page in the 10 with `liveStates` on,
    where the guard also checks that they really are shown.
 4. **What invalidates it.** Anything new that the pinger stores or reads and
-   the guard does not plant: subscriber addresses in the next slice are the
-   first. A new column on a post or an update that `toPublicIncident` starts
+   the guard does not plant. Subscriber addresses were the first, and they
+   are planted now ("Subscribers", the address guard). A new column on a post or an update that `toPublicIncident` starts
    to copy. A change to what Molted reports in `emailAuth`, which the
    stricter trust rule reads and the fake only imitates. A new field in the public
    model, a new route or a new response header on the public listener. A
@@ -836,6 +843,465 @@ The four facts about it:
    until someone adds it there on purpose. The guard calls
    `buildPublicStatus` itself. That `run` wires the same function to the
    listener is covered by a lighter test of the running process.
+
+## Subscribers
+
+Visitors of the public page can subscribe by email, confirm with a link, and
+then get one email for each incident update the owner publishes. It is off
+until the owner sets `public.subscribers.enabled`, and with it off nothing of
+this section runs: no route, no box on the page, no call to Molted about
+lists, no table that is written to.
+
+The facts about Molted that this stands on are in
+`docs/molted-lists-notes.md`. Everything below was built and tested against
+the in-repo fake of Molted. None of it has run against production yet.
+
+### Config
+
+```json
+{
+  "public": {
+    "title": "Acme status",
+    "pageUrl": "https://status.example.com/",
+    "subscribers": {
+      "enabled": true,
+      "listName": "Acme status updates",
+      "holdSeconds": 120,
+      "noticesPerHour": 20,
+      "noticesPerDay": 50,
+      "confirmationsPerHour": 5,
+      "confirmationsPerDay": 10
+    }
+  }
+}
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `public.pageUrl` | none | The address of the status page itself, for the link in a notice. `public.url` is the product's site and is never used for that. Without `pageUrl` a notice has no link, rather than a wrong one |
+| `enabled` | `false` | An existing public page gains no subscribe box until its owner asks |
+| `listName` | the title plus " updates" | The name of the Molted list. Molted's confirm page may show it |
+| `holdSeconds` | 120 (0 to 3600) | How long a published update waits before its notices are queued |
+| `noticesPerHour`, `noticesPerDay` | 20, 50 | How many notices the pinger sends, per UTC clock hour and UTC day |
+| `confirmationsPerHour`, `confirmationsPerDay` | 5, 10 | How many uses of the subscribe box may reach Molted. Each can cost one confirmation email |
+
+A per hour number larger than its per day number is a config error.
+
+**Why these numbers.** Molted counts sends per workspace, and confirmation
+emails, notices and the owner's own alerts share the count. The Free plan
+allows 40 an hour and 100 a day, and a new Free workspace starts at 20 a day
+in its first week and 50 in its second (Molted's agent reference, Activate
+billing). The monitor caps its own alerts at `limits.maxEmailsPerDay`, 30 by
+default.
+
+- 10 confirmations, 50 notices and 30 alerts are 90 of 100 a day.
+- 5 confirmations and 20 notices are 25 of 40 an hour, so at least 15 an hour
+  stay free for alerts whatever the form and the queue do.
+- 10 confirmations a day is half of the 20 a day of a workspace in its first
+  week. The form alone can never use up a day, on any plan.
+- 50 notices a day is more than a workspace in its first two weeks can send.
+  Then Molted answers a notice with "daily limit", the queue stops until the
+  next day and says why. See "what has no branch" under the first rule.
+
+### What setup creates, and what doctor checks
+
+Molted sends no confirmation email by itself. Subscribing an address to a
+double opt-in list records an event, and an email exists only when an active
+journey listens for that event and sends a stored template. So `setup`
+creates four things when subscribers are on, after the plan step:
+
+1. A list with double opt-in, type `announcement`, named `listName`.
+2. A transactional template `pinger-confirm-<first 8 characters of the list
+   id>` with the confirmation email, published.
+3. A journey `Status page confirmation <the same 8 characters>` on the event
+   `list.subscribe.pending`, with the trigger condition `listId` equal to
+   this list, and one `send` step that names the template by its slug.
+4. The journey's activation.
+
+Their ids are stored in the `meta` table under `subscribers`. The page shows
+the box, and updates are queued for notices, only when that row exists.
+
+Every run reads first and creates only what is missing:
+
+- The list is found by its stored id, then by its name. An archived list
+  counts as missing (Molted has no undo for archiving) and a new one is
+  made, with a template and a journey of its own.
+- **A list of that name without double opt-in is never adopted and never
+  switched over.** It may hold addresses that never confirmed. Setup stops
+  with an error that says to choose another `listName`. The same error comes
+  when someone switched double opt-in off, or paused the list, after setup.
+- The template is found by its slug. When the words differ from what this
+  config produces (a new page title), setup adds a version and publishes it.
+  A template that is not transactional is an error. A workspace where a
+  person has to approve templates gets an error that says so.
+- The journey is found by its stored id, then by name and event, and has to
+  listen for exactly this list. A journey without the send step gets one
+  (it is paused first, because Molted refuses a new step on an active
+  journey). A journey with steps setup did not put there is an error.
+- After activating, setup reads the journey once more and reports `done`
+  only when it is active with its send step.
+
+Tested: idempotency (no write to Molted on a second run), a lost database,
+and the repair of each of the four.
+
+`doctor` reads the same four with GET requests only and reports each as a
+step: `subscriber_list` (with the confirmed and the pending count),
+`subscriber_template`, `subscriber_journey`, `subscriber_journey_active`.
+A missing or inactive journey is an **error** with "run setup again",
+because then nobody can confirm. Two more steps follow: `notices` (how many
+wait and why) and `subscribe_box` (how many uses of the box reached Molted
+today, and how many the budget turned away). The report carries the counts
+under `subscribers`. It never carries an address.
+
+### The confirmation email
+
+Written by the pinger into the template, sent by Molted.
+
+```text
+Subject: Confirm your subscription to Acme status
+
+Someone asked to get email updates from Acme status at this address.
+
+If that was you, confirm with the link below. It opens a page with one
+button, and the link is valid for two days.
+
+<the confirm link>
+
+After you confirm you get an email when an incident is posted, updated or
+resolved. Nothing else. Every one of them has an unsubscribe link.
+
+If you did not ask for this, ignore this email. You will not be subscribed
+and you will not hear from us again.
+```
+
+The confirm page and its button are Molted's own. They do not carry the
+status page's name or colours.
+
+### The subscribe box
+
+A plain HTML form at the bottom of the page, no script, one field. It posts
+to `POST /subscribe` on the public listener, the first route there that
+takes input. The route exists only while the box is shown (subscribers on
+and setup done). Otherwise a POST gets the 405 it always got.
+
+- **What it reads.** Only `application/x-www-form-urlencoded` (else 415),
+  only with a `Content-Length` (else 411), at most 2048 bytes (else 413,
+  decided from the header before a byte is read, and enforced again while
+  reading). The body has to be printable ASCII with exactly one `email`
+  field (else 400). Two fields are used, `email` and the trap field
+  `website`. Everything else in the body is ignored.
+- **The address** is trimmed, lowercased and checked more strictly than the
+  RFC: letters, digits and `. _ + -` before the `@`, a plain host name with
+  a letters-only top level after it, at most 254 characters. No quotes, no
+  braces, no spaces. The pinger does not rely on Molted to refuse text that
+  is not an address. Text that is not an address gets a 400 page that
+  repeats nothing of what was sent.
+- **The same answer.** Every address that passes the check gets status 200
+  and one constant page: "Check your inbox. The link is valid for two
+  days." New, waiting to confirm, subscribed, unsubscribed, suppressed, over
+  a limit, over the budget, Molted down: the status, the headers and the
+  bytes are identical. The page is a constant string built at start. No
+  value of the request can reach it.
+- **The same time.** The route answers before it calls Molted. The call
+  happens after the visitor has their page, one at a time. The work before
+  the answer is the same for every address: every check runs every time and
+  none ends the request early. So neither the answer nor how long it takes
+  says whether an address is on the list.
+- **The trap field.** A text field named `website`, moved off screen and out
+  of the tab order. A person never fills it. When it is filled the usual
+  page is the answer and nothing else happens.
+- **Per address.** One use per mailbox in 24 hours reaches Molted. The
+  mailbox is folded the way Molted folds it (a `+tag` dropped, Gmail's dots
+  and second domain ignored), so spellings of one mailbox share the one
+  use. What is stored is `HMAC-SHA256(salt, folded address)` and a time, in
+  `subscribe_marks`. The salt is random per install. Never the address.
+  When the call to Molted fails for a reason that is not about the address
+  (unreachable, 5xx, 429), the mark is removed so the person can try again.
+- **Per client.** 5 uses an hour per client, counted in memory only. The
+  client is the socket address. With `PINGER_TRUST_PROXY=1` it is
+  `CF-Connecting-IP`, then the last entry of `X-Forwarded-For` (the one the
+  nearest proxy added), then the socket address.
+  **Set it when the page is reached only through a proxy you run**, such as
+  the Cloudflare Tunnel of the compose file. Without it every visitor
+  behind the tunnel looks like one client and they share 5 uses an hour.
+  **Do not set it on a listener that can be reached directly.** There the
+  header is the caller's own words, one caller can pose as any number of
+  clients, and the per client limit stops nothing. The budget below still
+  holds in that case.
+- **The budget.** `confirmationsPerHour` and `confirmationsPerDay`, counted
+  in the database per UTC hour and day, spent before the call is made.
+  Beyond it the visitor gets the usual page and no call is made. `doctor`
+  shows how many were turned away today.
+- **Never the capture route**, and `source` is `form`.
+
+A visitor who is turned away by a limit is told to check their inbox and
+gets no email. That is the price of the same answer. The page says so in
+general terms: "An address that is already subscribed gets no second email."
+
+The page's `Content-Security-Policy` says `form-action 'self'` only while
+the box is shown, and `'none'` otherwise, as before.
+
+### Notices
+
+When an update is published while notices are on, its `announced_at` stays
+empty. Every 5 seconds, after the alert outbox was flushed, the monitor:
+
+1. takes the updates with an empty mark whose `holdSeconds` are over;
+2. looks at the reply thread once more, so an `undo` that has reached Molted
+   is applied first;
+3. reads the list's subscribers page by page and keeps the `active` ones
+   (the route returns every status, 200 a page, newest first, so pages
+   overlap by 20 rows in case the list shifts while it is read);
+4. in one transaction, writes one row per address into `notice_jobs`, a row
+   of counts into `notice_runs`, and stamps the update.
+
+Then it sends, at most 10 a pass. Each job is one `request-send`:
+
+- template id `_pinger-notice-<update id>`, a bucket per update, so Molted's
+  cooldown per recipient and template never holds the next update back;
+- dedupe key `notice:<update id>:<32 hex characters of SHA-256 of the
+  address>`, and `:a<n>` appended after `n` blocked tries. A hash instead of
+  the address keeps the key under Molted's 255 characters for any address;
+- inline text and HTML, built at send time from the stored update.
+
+```text
+Subject: [Acme status] Outage affecting API (Investigating)
+
+Outage affecting API
+
+  Status   Investigating
+  Affects  API
+  Posted   2026-12-01 10:02 UTC
+
+<the update text, exactly as published>
+
+The status page is at https://status.example.com/
+
+You get this email because you subscribed to updates from Acme status.
+Unsubscribe with this link <Molted's unsubscribe link>
+```
+
+The body carries `{{molted:unsubscribe_url}}`, which Molted replaces with
+the recipient's own link and for which it adds the one click unsubscribe
+headers. In the HTML part the update text is escaped and nothing in it
+becomes a link.
+
+What an answer from Molted does to a job:
+
+| Answer | Effect |
+|---|---|
+| `queued`, `scheduled`, `pending_approval` | Done. The row is deleted and the hour and day counters go up |
+| `blocked`, `duplicate` | Done, not counted. Molted already has this send |
+| `blocked`, `suppressed` | The address is unsubscribed from the list and every waiting job to it is dropped. The pinger does not expect the list to show that someone used the unsubscribe link of a notice, so this answer is how it learns of it |
+| `blocked` with an hourly, daily or monthly limit | The job gets a new attempt number, because a blocked send uses its key up. The whole queue, and the subscribe box, wait for the next UTC hour or day |
+| `blocked` with another reason that clears (a pause, a cooldown) | New attempt number, and the queue waits 10 minutes |
+| `blocked` with any other reason | The job is dropped and counted |
+| 400, 404, 409, 422 | The job is dropped. Molted will not take this request, most likely because of the address |
+| no answer, 5xx, 429, 401, 403 | The job stays as it is, with the same key. The queue waits (30 seconds, doubling to 10 minutes) |
+
+Before a batch, when the list was last read more than 10 minutes ago, it is
+read again and jobs to addresses that are no longer `active` are dropped. A
+queue can wait for days, and somebody who left in that time gets nothing.
+
+An update that has waited more than 24 hours with an empty mark is stamped
+and not sent. Old news is not emailed after the monitor was off for a day.
+
+**What the page and doctor say.** The public model has `notices`, null or
+`{ waiting, reason }` with one of four fixed words, and the page has one
+line in the subscribe box: "250 email notices about recent updates are still
+waiting. Sending continues tomorrow, because of the daily sending limit."
+`doctor` says the same with the numbers behind it, and how many days the
+queue needs at the current budget. 300 subscribers on the default budget
+take six days. That is in the test suite, and the README says that a list of
+that size needs a paid plan and higher budgets.
+
+### History is never emailed
+
+- Whether an update is ever emailed is decided once, when it is stored.
+  `publishPost` and `updatePost` leave `announced_at` empty only when
+  subscribers are on in the config **and** setup has created the list.
+  Otherwise the update is stamped with its own time.
+- A database from before this slice holds updates with an empty mark. The
+  first time the new code opens it, all of them are stamped, once (`meta`
+  key `subscribers_history_stamped`).
+- When `run` starts with subscribers off, waiting jobs are cancelled and
+  waiting updates are stamped. Switching subscribers on again later sends
+  none of it.
+- The 24 hour rule above.
+
+This changes one thing the publishing slice had written down: `announced_at`
+is no longer empty for every update. It is empty only while an update still
+owes its notices.
+
+### Undo
+
+`undo`, alone on the first line of a reply in the alert thread, or
+`incident undo <post id>` on the command line. It removes the newest update
+of the post, or the whole post when that was its only update. Removing the
+update that closed a post opens the post again. Notices of that update that
+were queued and not sent are cancelled in the same transaction.
+
+- By reply it needs what `publish` needs: the owner's address, the
+  incident's own thread, and a DMARC pass reported by Molted. A forged
+  `undo` could hide a real incident.
+- It works on the newest post of the incident, open or closed. A thread
+  whose post was closed is read for one more hour for `undo` and nothing
+  else, so the closing update can be taken back.
+- The answer says what was removed and what happened to the notices, in one
+  of four ways: "No email was sent to subscribers." (inside the hold), "3 of
+  3 email notices had already been sent and cannot be recalled.", "2 of 7
+  email notices had already been sent and cannot be recalled. The other 5
+  were cancelled.", or nothing when the page has no subscribers.
+- The confirmation of `publish`, `update` and `resolve` now says when the
+  notices leave and to how many people: "Subscribers get this by email in 2
+  minutes, at about 2026-12-01 10:04 UTC. The list has 212 confirmed
+  subscribers. Reply undo before then to take it back and send nothing."
+  The count is read from Molted every 10 minutes and when a list is read.
+  The command line prints the same sentence under `notices`.
+
+Two minutes is short for email. Replies are read once a minute, and mail
+takes its time. The last look in step 2 above catches an `undo` that has
+reached Molted when the hold ends. One that arrives later is an undo after
+the hold. Owners who publish by reply and want a real chance to take
+something back should raise `holdSeconds`.
+
+This is the first half of issue #22. The second half, a private answer to a
+publishing reply that was refused, is not built.
+
+### Storage
+
+Four new tables, created on start in any existing database:
+`notice_jobs` (update id, address, attempt), `notice_runs` (counts per
+update), `subscribe_marks` (hash, time) and `budget_counters` (kind, window,
+count). `notice_jobs` is the only place an address is ever written, and a
+row lives from the moment the hold ends until its notice is done.
+
+### The two rules that carry the weight, and the address guard
+
+Each with the four facts this project asks of a load-bearing check.
+
+**1. The owner's alerts always come first.** A stranger with the form can
+never delay or block an alert.
+
+By construction: the form can make Molted send at most
+`confirmationsPerHour` and `confirmationsPerDay` emails, whoever asks and
+from however many addresses and clients. Alerts are sent by the outbox,
+which is flushed before the notice queue in every pass, and the queue sends
+nothing while any alert waits in the outbox. When Molted tells the pinger
+that a workspace limit is used up (in answer to an alert or to a notice),
+the form and the queue ask Molted for nothing until that window ends, so the
+next window starts with the alert.
+
+1. *Driven to fail.* Four mutations, each seen red and restored. With the
+   budget check always true, "a stranger floods the form, then an incident
+   opens" failed: the fake workspace's 20 a day were gone and the alert was
+   blocked. With the outbox check removed from the queue, "a waiting alert
+   holds every notice back" failed. With the form ignoring Molted's limit,
+   "once Molted says a limit is used up" failed. With the notice day budget
+   removed, the pacing test failed.
+2. *What has no branch.* The pinger does not know the workspace's real
+   limit. The rule holds when the two budgets and `limits.maxEmailsPerDay`
+   fit into the plan together, which the defaults do on Free from the third
+   week on. In a Free workspace's first two weeks (20 and 50 a day) the
+   **owner's own notices** can use the day up, and a later alert of that day
+   then waits for midnight UTC. A stranger cannot cause that: the form's
+   share is 10. Nothing in the code lowers the notice budget for a young
+   workspace. Other things that spend the same allowance are not counted at
+   all: the test alert, the cap notice, anything else the workspace sends
+   outside the pinger. A confirmation Molted itself holds back and sends in
+   a later window is not counted by the pinger a second time. The per client
+   limit is in memory and starts again with the process.
+3. *What share of cases it runs on.* Every use of the form goes through the
+   one `subscribe` function, and every notice through the one `sendDue`.
+   There is no other caller of the list's subscribe route or of
+   `request-send` for a notice.
+4. *What invalidates it.* A config whose budgets do not fit the plan. A
+   second route or command that subscribes or sends. A change at Molted to
+   how sends are counted, or to a confirmation being one email per call at
+   most. Running two monitors on one workspace: each has its own budgets.
+
+**2. A notice is never sent twice, and a batch survives a restart.**
+
+By construction: the update is stamped in the same transaction that writes
+its jobs, so it is queued once. A job is a row in the database, so it
+survives a restart. Its dedupe key depends only on the update, the address
+and the number of times Molted answered "blocked", and Molted refuses a
+second send with a key it has seen. A job whose answer was lost is tried
+again with the same key and comes back as "duplicate".
+
+1. *Driven to fail.* With a random part in the key, "Molted fails halfway,
+   loses answers and comes back" failed with one reader getting two. With
+   the stamp removed from the queueing transaction, the restart test and six
+   others failed. With the attempt number not raised after a block, "Molted
+   says its own limit is hit" failed: the retry came back as a duplicate and
+   the reader got nothing. While writing the tests, one caught a real bug:
+   a job dropped for a suppressed address was still sent from the batch
+   read a moment earlier.
+2. *What has no branch.* A crash after Molted answered "blocked" and before
+   the attempt number was written: the next try reuses the key, Molted
+   answers "duplicate", and that notice is counted as sent and is lost. The
+   design errs toward a missing notice, never a double one. The alert outbox
+   has the same gap. Text in an update that looks like a template variable
+   (`{{name}}`) is sent as written, and whether Molted leaves it alone in an
+   inline body is an assumption. Two daemons on one database are not
+   guarded against.
+3. *What share of cases it runs on.* Every notice. There is one queue and
+   one send function.
+4. *What invalidates it.* A change to how the key is built between two
+   versions, while jobs wait (a waiting job would get a new key and could be
+   sent again). A change at Molted to how long a dedupe key is remembered.
+   Deleting `notice_jobs` rows by hand.
+
+**3. No subscriber address on a public surface, the private page or the
+log.**
+
+By construction: the public model is still an allowlist and gains two
+fields, a boolean and `{ waiting, reason }`. The answer page of the form is
+a constant. Log lines of this slice carry counts, statuses, update ids and
+reasons. No function that logs takes an address.
+
+1. *Driven to fail.* With the address appended to the answer page, the leak
+   guard and the same-answer test failed. With the address added to a log
+   line, the leak guard and the end to end test of the real daemon failed.
+   With a queued address added to the public model, the leak guard failed.
+2. *What it looks at.* `test/public-leak.test.ts` plants marked addresses in
+   every state (waiting to confirm, confirmed, in the notice queue, used the
+   box twice, suppressed, unsubscribed, turned away by the budget), text
+   that is not an address, a trap field value, and the ids of the list, the
+   template and the journey. It reads 14 answers of the subscribe route, the
+   model, seven other public requests, the private page and its JSON, and
+   every log line of a run with a subscribe, a publish, notices, a
+   suppressed recipient, a failed send and a limit.
+   `test/subscribers-cli.test.ts` does the same for the log of a real `run`
+   process.
+3. *What has no branch.* A message from Molted's own error body is part of
+   the error text `setup` and `doctor` print to the owner. The pinger never
+   logs it, but it is not filtered. The reverse proxy's or the tunnel's own
+   logs see the form body. The database file holds addresses while notices
+   wait. The emails themselves go through Molted, which holds every address
+   by design.
+4. *What invalidates it.* A new log line or a new public field. The guard
+   finds a marked string, so an address that is transformed first (encoded,
+   hashed) would pass it.
+
+### Decisions the issue left open
+
+- The defaults above, and that budgets are counted in UTC clock windows
+  like Molted's own.
+- The address is checked more strictly than the RFC asks, and text that is
+  not an address gets a page of its own. That page says nothing about any
+  subscriber.
+- The answer is given before Molted is called, at the price that a visitor
+  never learns that Molted was down.
+- Limits per client live in memory, so no client address is ever stored.
+- The dedupe key carries a hash of the address, not the address.
+- A suppressed recipient is also unsubscribed from the list, so the next
+  update does not queue them again.
+- `undo` also works after the hold and on a closed post, and peels one
+  update per use.
+- One mail to the owner is not sent: nothing tells the owner by email that
+  notices are waiting for days. The page and `doctor` say it.
+- The private status page shows nothing about subscribers yet.
 
 ## History and rollups
 
@@ -1060,6 +1526,8 @@ that gets the order wrong keeps the results instead of losing the day.
 
 Tracked as issues: UI config editor, npm package, published Docker image, more
 check types (TCP, DNS, TLS expiry, JSON assertions), several recipients, SSE
-instead of polling for replies. Of the public status page, subscribers
-and a logo are later slices. Charts of response time and scheduled
+instead of polling for replies. Of the public status page, a logo is a
+later slice, and so is a private answer to a publishing reply that was
+refused. Not part of subscribers: per-component subscriptions, digest
+emails, RSS or webhooks, a confirm page of the pinger's own. Charts of response time and scheduled
 maintenance are not part of it.

@@ -57,6 +57,9 @@ one changes, change this file and the fake together.
 | `request-send` does not add `In-Reply-To` or `References` for a `threadId` send. It passes on the caller's `headers`, and only those two are kept. The reply route (`/v1/agent/outbound/reply`) builds them itself. The pinger sets both from the `messageIdHeader` of the incident's first message. | Molted's agent reference, Molted's source | 2026-11-27 |
 | A `threadId` that is unknown, or held in a review queue, is a 404. A thread a person has taken over is a 409. | Molted's agent reference | 2026-11-27 |
 | Other statuses: `scheduled`, and `pending_approval` (held until a person approves, with a `reason`). Block reasons are listed. | Molted's agent reference | 2026-11-27 |
+| A send to a suppressed address answers `blocked` with the reason `suppressed`. The pinger takes that as "never mail this address again". | Molted's agent reference, Policy Rules Evaluated | 2026-12-01 |
+| `{{molted:unsubscribe_url}}` in the body of a send is replaced with the recipient's own unsubscribe link, and the one click unsubscribe headers are attached whenever the link is used. | Molted's agent reference, System Variables | 2026-12-01 |
+| Lists, templates and journeys are in `docs/molted-lists-notes.md`. | | 2026-12-01 |
 
 ## Threads
 

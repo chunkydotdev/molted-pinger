@@ -145,14 +145,15 @@ Environment variables:
 | `MOLTED_USER_NAME` | part of the address before the `@` | Your full name, for the Molted account `setup` signs up. `--name` wins over it. Alerts are sent as `molted-pinger` either way |
 | `TUNNEL_TOKEN` | none | Only for the Docker tunnel profile |
 
-## Public status page (in progress)
+## Public status page
 
 The page described so far is yours and sits behind a password. A second page
 can be shown to your users, for example on `status.example.com`. It shows
 your components, their state, 90 days of history and the incidents you post
-to it. **Email subscribers are not built yet**, and neither is a logo.
-Posting works, and it has only been tested against the in-repo fake of
-Molted so far, not against production (`STATUS.md`).
+to it, and visitors can subscribe by email (off until you switch it on, see
+"Email subscribers" below). A logo is not built yet. Posting and
+subscribers have only been tested against the in-repo fake of Molted so
+far, not against production (`STATUS.md`).
 
 Switch it on with a `public` section, and mark the checks that belong on it:
 
@@ -208,7 +209,8 @@ serves `http://127.0.0.1:8378`.
   and the figure along with the live state.
 - **No password.** The public page has none, on any address, because it has
   nothing private to show. It is a separate listener with three routes: `/`,
-  `/api/status` and `/healthz`. The private page keeps its password rule.
+  `/api/status` and `/healthz`, and with subscribers on a fourth that takes
+  the subscribe form. The private page keeps its password rule.
 - **What you write is published.** `title`, `description`, `url`, the
   public names and the text of your posts are shown as written, escaped,
   and never turned into links or markup. `${env:NAME}` is not filled in.
@@ -224,7 +226,8 @@ A post has a title, the components it affects, an impact (`outage` or
 `degraded`) and a list of updates. Each update has a status
 (`investigating`, `identified`, `monitoring` or `resolved`), your text and a
 time. Open posts are at the top of the page. Resolved ones stay under "Past
-incidents" for 14 days. Updates are never edited or deleted.
+incidents" for 14 days. Updates are never edited. The newest one can be
+taken back with `undo`.
 
 **By reply.** Answer the alert email of an incident whose check has a
 `public` block:
@@ -236,6 +239,7 @@ incidents" for 14 days. Updates are never edited or deleted.
 | `update <text>` | Adds an update with the status `identified` |
 | `update monitoring <text>` | Adds an update with the status `monitoring`. `update investigating <text>` works the same way |
 | `resolve` or `resolve <text>` | Adds the last update and closes the post. Without text it says "This incident is resolved." |
+| `undo` | Takes back the newest update of the post, or the whole post when it has only one. Undoing a `resolve` opens the post again |
 
 The text is the rest of that one line, at most 500 characters. Nothing from
 later lines or from the quoted email is posted. Keep it on one line: a mail
@@ -256,6 +260,7 @@ see:
 node src/cli.ts incident publish --check <id> [--check <id>] [--impact outage|degraded] [--title <text>] [--text <text>]
 node src/cli.ts incident update <post id> [--status investigating|identified|monitoring] --text <text>
 node src/cli.ts incident resolve <post id> [--text <text>]
+node src/cli.ts incident undo <post id>
 node src/cli.ts incident list [--json] [--all]
 ```
 
@@ -269,6 +274,89 @@ write to the same database the running monitor reads, so a post shows on the
 page within a few seconds, with no restart. With Docker, run them in the
 running container: `docker compose exec pinger node src/cli.ts incident list`.
 
+### Email subscribers
+
+Off by default. Switch it on in the `public` section:
+
+```json
+"public": {
+  "title": "Acme status",
+  "pageUrl": "https://status.example.com/",
+  "subscribers": { "enabled": true }
+}
+```
+
+Then run `setup` again (it is safe to re-run) and restart the monitor.
+`setup` creates four things in your Molted workspace: a list with double
+opt-in, a confirmation email template, a journey that sends it when someone
+subscribes, and the journey's activation. `doctor` checks all four and shows
+how many people have confirmed and how many have not yet.
+
+What happens then:
+
+- **The page gets a subscribe box.** A visitor enters an address and is
+  told "Check your inbox. The link is valid for two days." They get that
+  answer whatever the state of the address, so the box never tells anyone
+  whether an address is subscribed.
+- **Nobody is subscribed until they confirm.** Molted emails a link. It
+  opens a page with one button, and only pressing the button subscribes.
+- **Each update you publish is emailed** to the confirmed subscribers, one
+  email each, with the update text exactly as you published it, the
+  affected components, a link to `public.pageUrl` and an unsubscribe link.
+  Without `pageUrl` the email has no link to the page.
+- **Two minutes of hold.** Notices leave `holdSeconds` (default 120) after
+  you publish. The confirmation of every `publish`, `update` and `resolve`
+  says when, and to how many people. Reply `undo` or run `incident undo`
+  before then and nobody is emailed. After that `undo` still removes the
+  update from the page and tells you plainly that the emails are out. Raise
+  `holdSeconds` if you publish by reply and want more time: replies are read
+  once a minute.
+- **History is never emailed.** Only an update published while subscribers
+  are on is sent. Posts from before, or from a time subscribers were off,
+  never are.
+
+What you have to know:
+
+- **The confirm page and the unsubscribe page are Molted's own.** They do
+  not carry your page's name or colours and do not link back to it.
+- **Unsubscribing from a notice stops all mail from your Molted workspace to
+  that address**, not only status notices, and only a person can undo it in
+  the Molted app. If you send other mail from the same workspace, consider a
+  workspace of its own for the status page.
+- **Subscriber mail shares your workspace's send limits with your own
+  alerts.** Molted's Free plan allows 100 emails a day and 40 an hour, and a
+  new Free workspace starts at 20 a day in its first week and 50 in its
+  second. The pinger keeps subscriber mail inside budgets of its own so that
+  alerts always have room: by default 10 confirmation emails and 50 notices
+  a day (5 and 20 an hour).
+- **That is enough for a few dozen subscribers.** With 300 subscribers one
+  update takes six days to reach everyone at 50 a day. The page and `doctor`
+  say how many notices are waiting and why. A list of a few hundred needs a
+  paid Molted plan and higher `noticesPerHour` and `noticesPerDay`. Keep
+  the sum of both daily budgets and `limits.maxEmailsPerDay` under what
+  your plan allows in a day.
+- **In the first two weeks of a Free workspace, lower `noticesPerDay`** (to
+  5, then 25). Otherwise your own notices can use up the day and a later
+  alert waits until midnight UTC.
+- **The form is limited** per address (one try a day), per visitor (5 an
+  hour) and by the confirmation budget. A visitor turned away by a limit
+  still sees "Check your inbox" and gets no email.
+- **Behind the Cloudflare Tunnel, set `PINGER_TRUST_PROXY=1`** in `.env`.
+  The pinger then tells visitors apart by the address Cloudflare reports.
+  Without it every visitor looks like the tunnel and they share 5 tries an
+  hour. Do not set it when the public port can be reached directly: the
+  header could then be made up and the per visitor limit would stop nothing.
+- Subscriber addresses live in Molted. The pinger keeps one only while a
+  notice to it is waiting, and never shows or logs it.
+
+| Field under `public.subscribers` | Default | |
+|---|---|---|
+| `enabled` | `false` | |
+| `listName` | the title plus " updates" | The name of the Molted list |
+| `holdSeconds` | 120 | 0 to 3600 |
+| `noticesPerHour`, `noticesPerDay` | 20, 50 | Notices the pinger sends per UTC hour and day |
+| `confirmationsPerHour`, `confirmationsPerDay` | 5, 10 | Uses of the subscribe box that may reach Molted |
+
 ## Commands
 
 ```text
@@ -277,7 +365,7 @@ node src/cli.ts setup --email <address> [--name <your name>] [--wait]
 node src/cli.ts doctor                             read-only health report as JSON
 node src/cli.ts check [--json]                     run every check once, send nothing
 node src/cli.ts test-alert [--json]                send one test email
-node src/cli.ts incident publish|update|resolve|list
+node src/cli.ts incident publish|update|resolve|undo|list
                                                    post to the public status page, see "Posting incidents"
 npm start                                          run the monitor
 ```
@@ -328,7 +416,7 @@ Reply to any alert email. The command has to be the first line of your reply.
 | `mute 2h` | No emails for this check for 2 hours, a recovery included. `m`, `h` or `d`, at most 30 days |
 | `unmute` | Undo a mute |
 | `status` | An answer with the state of every check |
-| `publish`, `update <text>`, `resolve` | Post the incident to the public status page, add to the post, close it. Only for a check with a `public` block. See "Posting incidents" |
+| `publish`, `update <text>`, `resolve`, `undo` | Post the incident to the public status page, add to the post, close it, take the last one back. Only for a check with a `public` block. See "Posting incidents" |
 
 Replies are read once a minute. A command gets a short confirmation in the
 thread. Anything else in a reply is ignored.
@@ -386,7 +474,9 @@ in front of the hostname if you want a second one.
 
 For the public status page, add a second public hostname (for example
 `status.example.com`) with the service `http://pinger:8378`. That port has no
-password and shows only what the config marks as public. Port 8377 is the
+password and shows only what the config marks as public. With email
+subscribers on, also put `PINGER_TRUST_PROXY=1` in `.env` (see "Email
+subscribers"). Port 8377 is the
 private page: never point a hostname you call public at it.
 
 Steps 1 and 2 happen in your Cloudflare account. Your agent can do them only

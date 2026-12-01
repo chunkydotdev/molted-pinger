@@ -31,8 +31,7 @@ Last updated: 2026-12-01
   anything, and whether a real mail provider's reply arrives with a DMARC
   `pass` for a publishing command is an assumption
   (`docs/molted-api-notes.md`, 10 and 11). The `incident` commands were not
-  run in Docker. Subscribers (#16) and a logo (#18) are NOT built:
-  nobody is emailed about a post. The stricter sender
+  run in Docker. A logo (#18) is NOT built. The stricter sender
   check and the leak guard were each broken on purpose and seen to fail
   (`docs/design.md`, "Publishing incidents" and "The leak guard").
 - **Daily rollups and 90 days of history (2026-12-01, #17):** built. One row
@@ -46,6 +45,39 @@ Last updated: 2026-12-01
   the publishing slice merged. Both
   load-bearing rules and the new leak guard plants were broken on purpose
   and seen to fail (`docs/design.md`, "History and rollups").
+- **Email subscribers (2026-12-01, #16):** built, off by default
+  (`public.subscribers.enabled`). `setup` creates a double opt-in list, a
+  confirmation template and an active journey in Molted and repairs them on
+  a re-run. `doctor` checks all four. The public page gets a subscribe box
+  that answers every address the same way. Each update published while
+  subscribers are on is emailed to confirmed subscribers after a hold of
+  two minutes, one idempotent send each, paced under budgets of its own and
+  behind the owner's alerts. `undo` by reply and `incident undo` take back
+  the newest update (the first half of #22). 371 tests in all, 67 of them
+  new with this slice. Both load-bearing rules and the address leak guard were
+  broken on purpose, 18 mutations in all, and each was seen to fail
+  (`docs/design.md`, "Subscribers").
+- **NOT verified for subscribers. Nothing of it has run against production
+  Molted.** Every test uses the in-repo fake. No list, template or journey
+  was ever created in a real workspace. No confirmation email was ever
+  sent, no Confirm button pressed, no notice delivered, no unsubscribe link
+  clicked. Whether the journey really sends the confirmation for a list
+  subscription, what the confirm page looks like, whether a notice gets the
+  one click unsubscribe in Gmail, and how Molted's limits behave around the
+  pinger's budgets are assumptions (`docs/molted-lists-notes.md`,
+  Assumptions). The subscribe box was looked at once in headless Chrome at
+  900 pixels with the sample page. The "check your inbox" page was not
+  looked at in a browser. `PINGER_TRUST_PROXY` was never run behind a real
+  proxy or tunnel. Do not switch subscribers on for a real page before the
+  live run in #18.
+- **Known limits of subscribers:** in a Free workspace's first two weeks
+  the default notice budget is larger than what Molted allows in a day, so
+  the owner's own notices can hold back a later alert of the same day
+  (the README says to lower `noticesPerDay`). A visitor turned away by a
+  limit is told to check their inbox and gets no email. An address whose
+  confirmation email is lost stays pending at Molted for up to a week and
+  cannot ask for a new one in that time. The second half of #22, a private
+  answer to a refused publishing reply, is not built.
 - **Not verified for the history:** no install has run across a real midnight
   or for 90 real days. Every test moves a clock by hand. The width of the 90
   bars was measured once in headless Chrome at 320, 390 and 820 pixels, on
