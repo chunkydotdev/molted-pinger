@@ -415,8 +415,10 @@ Tell the developer:
   closes it. The text is the rest of that first line. Each reply is answered
   with exactly what was posted;
 - that publishing by reply only works when their mail passes DMARC at
-  Molted. If a `publish` reply gets no answer within two minutes, that is
-  the likely reason, and the command line still works;
+  Molted. When it does not, the first such reply of an incident is
+  answered in the thread with "It could not be verified as coming from
+  you, so nothing was posted", and later ones get no answer. The command
+  line still works;
 - that a recovery does not close a post. The recovery email reminds them,
   and the post stays open until they reply `resolve` or you run
   `incident resolve`;
@@ -520,7 +522,7 @@ working unless you or the developer opened the hostname.
 | `doctor` shows `outbox` as `warning` | Emails are waiting. Read the message. A `cooldown` clears itself within minutes |
 | The status page says the daily limit is reached | Alerts are paused until midnight UTC. Raise `limits.maxEmailsPerDay` if the limit is too low |
 | An alert arrived but replies do nothing | The reply must come from `alertTo`, with the command as its first line. Replies are read once a minute |
-| A `publish` reply gets no answer, while `ack` works | Publishing needs a DMARC pass for the developer's mail, as reported by Molted. The log line `reply_ignored` says why. Post with `incident publish` instead |
+| A `publish` reply is answered with "It could not be verified as coming from you", or gets no answer while `ack` works | Publishing needs a DMARC pass for the developer's mail, as reported by Molted. The pinger says so once per incident and is silent after that. The log line `reply_ignored` says why. Post with `incident publish` instead. If the developer did not send that reply, tell them: someone used their address, and nothing was changed |
 | A `publish` reply is answered with "Nothing was posted" | The answer says why. Usually the check has no `public` block, or the config has no `public` section |
 | `doctor` shows `subscribers` or a `subscriber_...` step as `error` | Run `setup` again. It creates or repairs the list, the confirmation template and the journey. If it says a list of that name exists without double opt-in, ask the developer for another `public.subscribers.listName` |
 | `doctor` shows `notices` as `warning` | Notices are waiting for the next hour or day. They go out on their own. Tell the developer the number and the reason from the message |

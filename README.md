@@ -450,7 +450,11 @@ thread. Anything else in a reply is ignored.
   has to report that your mail provider's DMARC check for the message came
   out as `pass`. A missing result is a refusal, not a maybe. If your replies
   are refused for this, your address's domain does not pass DMARC at Molted:
-  post from the command line instead.
+  post from the command line instead. The pinger tells you so once per
+  incident, in the alert thread: the reply could not be verified, nothing
+  was posted, and which `incident` command does the same. It never repeats
+  what the refused reply said, never answers anyone but `alertTo`, and
+  stays silent for every later refused reply of that incident.
 - **The Molted key** is in `data/credentials.json` (mode 0600, gitignored).
   It is an admin key for a workspace that only this monitor uses. Do not
   reuse a key from a workspace that holds other mail.

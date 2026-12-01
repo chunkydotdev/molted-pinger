@@ -189,7 +189,9 @@ of the reply text is matched, case-insensitively, against:
 The line has to be the command and nothing else (one trailing `.` or `!` is
 allowed, and it is at most 40 characters). Anything else is ignored, and
 ignored replies get no answer. A recognised command gets a short confirmation
-in the thread.
+in the thread. One ignored reply is answered: a publishing command from
+`alertTo` that only lacks the proof of its sender, once per incident (see
+"A refused publishing reply is answered once" below).
 
 A message is acted on only when all of this holds:
 
@@ -610,12 +612,9 @@ results without a DMARC verdict, `none`, an error value and `fail` are all
 refusals (`molted-api-notes.md`, Threads, says what Molted reports there and
 that a pass a message claims about itself is not reported as `pass`).
 
-A refused publishing command gets no post, no answer and no public trace.
-The only trace is the log line `reply_ignored` with the reason. It is not
-answered because the point of the refusal is that nobody knows who wrote it.
-The cost is that an owner whose mail does not pass DMARC hears nothing when
-they reply `publish`. `README.md` and `AGENTS.md` say so and point to the
-command line. Nothing was loosened for the other commands.
+A refused publishing command gets no post and no public trace, and the log
+line `reply_ignored` carries the reason. Nothing was loosened for the other
+commands. What the owner hears about it is the next part.
 
 The four facts about this check:
 
@@ -623,8 +622,8 @@ The four facts about this check:
    "anything but a fail", and made to let missing authentication results
    through, one at a time. Each time the tests for the refused cases failed
    (four, four and one of them) and so did both reply tests of the leak
-   guard, on the forged text reaching the page. Answering a refused command
-   was tried as a break too and failed five tests.
+   guard, on the forged text reaching the page. Switched off again after
+   the private answer below was built, it failed fifteen tests.
 2. **What has no branch.** It reads one field. SPF and DKIM are not looked
    at on their own. It does not check that the address DMARC passed for is
    the address in `fromEmail` (`molted-api-notes.md`, assumption 11). A
@@ -635,6 +634,89 @@ The four facts about this check:
    fake Molted server. No real reply has been through it.
 4. **What invalidates it.** Molted changing what `emailAuth.dmarc` means,
    or reporting a pass it did not verify. The fake would keep passing.
+
+**A refused publishing reply is answered once.** An owner whose mail domain
+never gets a DMARC pass used to reply `publish` and hear nothing. Now the
+pinger answers, privately, under conditions that keep the answer from being
+useful to anybody else.
+
+- **When.** The message is in an incident's own thread, its From address
+  is `alertTo`, Molted put no flag on it but `injection_risk`, does not
+  recommend isolating it, its injection risk is not high, its first line is
+  `publish`, `update`, `resolve` or `undo`, and it was refused because
+  Molted did not report a DMARC `pass` (no results, no verdict, `none`,
+  `fail`, an error value). In short: everything is as it would be for the
+  owner, and only the proof of the sender is missing.
+- **What.** One email in that thread, to `alertTo`, through the normal
+  outbox. It says that a reply asked to change the public page, that it
+  could not be verified as coming from the owner, that nothing was posted
+  and nothing was changed, and it lists the `incident` commands that do
+  the same from the command line, with the check id of this incident.
+- **Never the reply's own words.** The function that writes the answer
+  takes the incident and nothing else. No part of the refused message is
+  passed to it, not even which of the four commands it was. A forged reply
+  cannot use the pinger to carry text to the owner.
+- **Never to anyone else.** An outbox row has no recipient field. Every
+  row goes to `alertTo`. A stranger's address is compared and then dropped.
+- **Once per incident.** The answer is an outbox row with the event
+  `reply` and the fixed suffix `not-verified`, and the outbox has a unique
+  index on incident, event and suffix. The second answer for an incident
+  is refused by the database, in whatever process, before or after a
+  restart. It needs no new table and no change to an existing database.
+- **It counts.** It is an outbox row, so it counts toward
+  `limits.maxEmailsPerDay` and waits at the cap like every other email.
+- **No answer at all** when the From address is not `alertTo` (a stranger
+  gets nothing and learns nothing, with or without a DMARC pass of their
+  own), when the message carries any other flag (a possible spoof, a
+  thread anomaly, a Reply-To mismatch, a flag this code has never heard
+  of), at high injection risk, when Molted sent no guidance, and for
+  `ack`, `mute`, `unmute`, `status` and text that is no command, whose
+  behaviour did not change in either direction. A thread that is only
+  still read for `undo` answers a refused `undo` and no other command,
+  because a verified `publish` gets no answer there either.
+- The answer is not public. The page, its JSON and the log line carry
+  nothing of it but the word `answered` in the log.
+
+The four facts about this rule:
+
+1. **How it was driven to fail.** Nine mutations, each seen red and
+   restored. With the suffix made different for every call, "a flood of
+   forged publishing replies makes the pinger send one email in all"
+   failed with twelve others: three hundred replies, three hundred emails.
+   With the sender check removed, the stranger tests failed. With the flag
+   check removed, and with the injection risk check removed, the flagged
+   tests failed. With any refused command answered, and with refused text
+   that is no command answered, the test of the ordinary commands failed.
+   With the refused text put into an answer, twenty-nine tests failed,
+   both reply tests of the leak guard among them. With the `undo` only
+   thread answering every publishing command, that test failed. With the
+   answer taken out, thirty failed. Two of the nine first passed unseen,
+   and the tests were extended until they did not.
+2. **What has no branch.** Whoever can put a message into the incident's
+   thread with the owner's From address can cause the one answer. Molted
+   links a message into a thread by the alert's own Message-ID or by a
+   DMARC pass, so that is someone who has seen the alert email. They can
+   do it once per incident, to the owner, with the pinger's words. An
+   incident that flaps opens new incidents, and each has its own answer.
+   The daily cap is the only bound across incidents. At the cap, the queued
+   answer is what makes the pinger send its one cap notice of the day, as
+   any queued email would. The answer does not say which command was
+   refused or quote it, so an owner with several replies in the thread has
+   to work out which one it was. It is sent once: an owner who misses it
+   hears nothing for the later replies in that incident. Messages that
+   Molted flags are not answered even when they are the owner's own.
+3. **What share of real replies it has run on.** None. Every test uses the
+   fake Molted server. That a real reply from a domain without DMARC
+   reaches the incident's thread with the owner's From address and no
+   flag, which is the case this was built for, has not been observed
+   (`molted-api-notes.md`, assumptions 2 and 10).
+4. **What invalidates it.** A change to the outbox's unique index, or to
+   the suffix, between two versions (an incident could then be answered
+   again). A second way to enqueue with the same event and a caller's own
+   suffix. Molted changing which flags it sets on an honest reply: a new
+   flag on every reply would silence the answer, and the tests would keep
+   passing against the fake. Passing any part of the message to the
+   function that writes the answer.
 
 **Not posting twice.** Two locks. The list of processed message ids, which
 every command already had, is written before a reply is acted on and
@@ -1300,7 +1382,9 @@ the hold. Owners who publish by reply and want a real chance to take
 something back should raise `holdSeconds`.
 
 This is the first half of issue #22. The second half, a private answer to a
-publishing reply that was refused, is not built.
+publishing reply that was refused, is in "Publishing incidents", under "A
+refused publishing reply is answered once". A refused `undo` is answered
+the same way.
 
 ### Storage
 

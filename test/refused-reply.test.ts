@@ -36,7 +36,11 @@ async function say(h: Harness, threadId: string, text: string, over: Record<stri
   return { applied, sent: h.fake.sends.slice(before) };
 }
 
-const page = (h: Harness) => JSON.stringify(buildPublicStatus({ config: h.config, store: h.store, now: h.clock.now() }));
+/** Everything the public page says about incidents, and the state of every component. */
+const page = (h: Harness) => {
+  const m = buildPublicStatus({ config: h.config, store: h.store, now: h.clock.now() });
+  return JSON.stringify([m.incidents, m.overall, m.groups.map((g) => g.components.map((c) => [c.name, c.state]))]);
+};
 const NOT_VERIFIED = /^A reply in this thread asked to change the public status page\. It could not be verified as coming from you, so nothing was posted and nothing was changed\./;
 const answers = (h: Harness) => h.fake.queued().filter((s) => NOT_VERIFIED.test(String(s.payload.text)));
 
@@ -179,6 +183,8 @@ test('the ordinary commands are untouched: what worked still works, and what was
       ['ack', { dmarc: 'fail' }], ['mute 2h', { dmarc: 'fail' }], ['unmute', { dmarc: 'fail' }], ['status', { dmarc: 'fail' }],
       ['thanks, looking at it', { dmarc: 'none' }], ['published it on the blog already', { dmarc: 'none' }], ['update: on it', { dmarc: 'none' }],
       ['republish', { dmarc: 'none' }], ['undo that please', { dmarc: 'none' }], ['', { dmarc: 'none' }],
+      // The same with a DMARC fail, which is refused one step earlier.
+      ['thanks, looking at it', { dmarc: 'fail' }], ['published it on the blog already', { dmarc: 'fail' }], ['undo that please', { dmarc: 'fail' }], ['', { dmarc: 'fail' }],
     ] as Array<[string, Record<string, unknown>]>) {
       assert.deepEqual(await say(h, threadId, text, over), { applied: 0, sent: [] }, text);
     }
@@ -267,8 +273,11 @@ test('a thread that is only still read for undo answers a refused undo, and noth
     h.clock.advance(MIN);
     // The incident is long over and its post is closed. Only `undo` is read here for an hour.
     // A verified `publish` would be ignored without an answer, so an unverified one is too.
-    assert.deepEqual(await say(h, threadId, `publish ${MARK}`, { dmarc: 'none' }), { applied: 0, sent: [] });
-    const r = await say(h, threadId, 'undo', { dmarc: 'none' });
+    for (const cmd of [`publish ${MARK}`, 'update Words.', 'resolve']) {
+      assert.deepEqual(await say(h, threadId, cmd, { dmarc: 'none' }), { applied: 0, sent: [] }, cmd);
+      assert.deepEqual(await say(h, threadId, cmd, { dmarc: 'fail' }), { applied: 0, sent: [] }, `${cmd} with a DMARC fail`);
+    }
+    const r = await say(h, threadId, 'undo', { dmarc: 'fail' });
     assert.equal(r.applied, 0);
     assert.equal(r.sent.length, 1);
     assert.match(String(r.sent[0]!.payload.text), NOT_VERIFIED);

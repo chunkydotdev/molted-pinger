@@ -90,8 +90,18 @@ Last updated: 2026-12-01
   may not read the budget gets no notices out at all. A visitor turned away by a
   limit is told to check their inbox and gets no email. An address whose
   confirmation email is lost stays pending at Molted for up to a week and
-  cannot ask for a new one in that time. The second half of #22, a private
-  answer to a refused publishing reply, is not built.
+  cannot ask for a new one in that time.
+- **A refused publishing reply is answered once (2026-12-01, the second
+  half of #22):** built. A `publish`, `update`, `resolve` or `undo` reply
+  from `alertTo` in the incident's own thread that lacks a DMARC pass gets
+  one private answer per incident: not verified, nothing posted, use the
+  `incident` commands. It goes to `alertTo` only, carries no word of the
+  refused reply and counts toward the daily cap. A stranger, a flagged
+  message and the ordinary commands get what they got before. 415 tests in
+  all. Nine mutations were each seen to fail, the flood of three hundred
+  forged replies among them (`docs/design.md`, "A refused publishing reply
+  is answered once"). **Tested against the fake only. No real reply from a
+  domain without DMARC has been through it.**
 - **Not verified for the history:** no install has run across a real midnight
   or for 90 real days. Every test moves a clock by hand. The width of the 90
   bars was measured once in headless Chrome at 320, 390 and 820 pixels, on

@@ -21,6 +21,12 @@ export const RETRYABLE = new Set([
   'domain_minute_limit_exceeded', 'domain_hourly_limit_exceeded', 'domain_daily_limit_exceeded',
 ]);
 
+/**
+ * The outbox suffix of the answer to an unverified publishing reply. A confirmation's suffix is
+ * made of the letters and digits of a message id from Molted, so the hyphen keeps the two apart.
+ */
+export const NOT_VERIFIED_SUFFIX = 'not-verified';
+
 export interface AlertingHealth {
   outboxDepth: number;
   lastError: { at: string; message: string } | null;
@@ -206,6 +212,35 @@ export class Notifier {
       incidentId: incident.id, checkId: incident.checkId, event: 'reply', suffix: messageId.replace(/[^A-Za-z0-9]/g, '').slice(0, 32),
       text: `${text}\n\nIncident ${incident.ref}. Sent by molted-pinger.`, now: this.now(),
     });
+  }
+
+  /**
+   * The one private answer to a publishing reply that could not be verified. It says what
+   * happened and how to do the same from the command line. Every word of it is the pinger's
+   * own: nothing of the refused reply is passed in, so nothing of it can be passed on.
+   *
+   * At most one per incident, however many such replies arrive. The outbox allows one row per
+   * incident, event and suffix, and this one's suffix is fixed, so the second call writes
+   * nothing. Returns whether this call queued it. It goes to `alertTo` like every outbox row,
+   * in the incident's thread, and counts toward the daily cap.
+   */
+  publishingNotVerified(incident: Incident): boolean {
+    const cli = 'node src/cli.ts incident';
+    const text = [
+      'A reply in this thread asked to change the public status page. It could not be verified as coming from you, so nothing was posted and nothing was changed.',
+      'Publishing by reply works only when Molted reports that your mail provider passed the DMARC check for the message, and it did not report that for this one. The same can be done from the command line, on the machine the pinger runs on.',
+      [
+        `  ${cli} publish --check ${incident.checkId}`,
+        `  ${cli} list`,
+        `  ${cli} update <post id> --text "<what changed>"`,
+        `  ${cli} resolve <post id>`,
+        `  ${cli} undo <post id>`,
+      ].join('\n'),
+      'If you did not send that reply, someone else used your address. Nothing was changed. The commands ack, mute, unmute and status still work by reply.',
+      'This is the only answer of this kind for this incident. Later replies that cannot be verified are ignored without one.',
+      `Incident ${incident.ref}. Sent by molted-pinger.`,
+    ].join('\n\n');
+    return this.store.enqueue({ incidentId: incident.id, checkId: incident.checkId, event: 'reply', suffix: NOT_VERIFIED_SUFFIX, text, now: this.now() }) !== null;
   }
 
   // ---- sending --------------------------------------------------------------
