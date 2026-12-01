@@ -66,23 +66,58 @@ for (const doc of ['README.md', 'AGENTS.md']) {
   });
 }
 
-test('.env.example names every variable the commands and the compose file read, and sets no value', () => {
-  const example = read('.env.example');
-  const usage = read('src/cli.ts');
-  const environment = usage.slice(usage.indexOf('\nEnvironment\n'), usage.indexOf('Agents: read AGENTS.md'));
-  const fromUsage = [...environment.matchAll(/^ {2}([A-Z][A-Z0-9_]+) /gm)].map((m) => m[1]!);
-  assert.ok(fromUsage.includes('PINGER_TRUST_PROXY') && fromUsage.length >= 10, 'the usage text was found');
-  const fromCompose = [...read('docker-compose.yml').matchAll(/\$\{([A-Z][A-Z0-9_]+)[:}]/g)].map((m) => m[1]!);
-  assert.ok(fromCompose.includes('TUNNEL_TOKEN'));
-  // MOLTED_BASE_URL points the client at another server. It is for tests, not for an install.
-  for (const name of new Set([...fromUsage, ...fromCompose])) {
-    if (name === 'MOLTED_BASE_URL') continue;
-    assert.match(example, new RegExp(`^#? ?${name}=`, 'm'), `${name} is missing from .env.example`);
-  }
-  for (const line of example.split('\n')) {
+/** The variables each of the four places names. A variable in one and not in the others fails below. */
+function variableLists(): { usage: string[]; compose: string[]; example: string[]; readme: string[]; read: string[] } {
+  const cli = read('src/cli.ts');
+  const environment = cli.slice(cli.indexOf('\nEnvironment\n'), cli.indexOf('Agents: read AGENTS.md'));
+  const usage = [...environment.matchAll(/^ {2}([A-Z][A-Z0-9_]+) /gm)].map((m) => m[1]!);
+  const compose = [...read('docker-compose.yml').matchAll(/\$\{([A-Z][A-Z0-9_]+)[:}]/g)].map((m) => m[1]!);
+  const example = [...read('.env.example').matchAll(/^#? ?([A-Z][A-Z0-9_]+)=/gm)].map((m) => m[1]!);
+  const doc = read('README.md');
+  const table = doc.slice(doc.indexOf('\nEnvironment variables:\n'), doc.indexOf('\n## Public status page'));
+  const readme = [...table.matchAll(/^\| ((?:`[A-Z][A-Z0-9_]+`(?:, )?)+) \|/gm)].flatMap((m) => [...m[1]!.matchAll(/`([A-Z][A-Z0-9_]+)`/g)].map((x) => x[1]!));
+  // What the code itself reads from the environment, in any source file.
+  const read_ = readdirSync(join(ROOT, 'src')).filter((f) => f.endsWith('.ts'))
+    .flatMap((f) => [...read(`src/${f}`).matchAll(/\benv\.([A-Z][A-Z0-9_]+)\b/g)].map((m) => m[1]!));
+  return { usage, compose, example, readme, read: [...new Set(read_)] };
+}
+
+/** Values for `${env:NAME}` in the config. The names are the owner's, so no list of the tool's has them. */
+const OWNERS_OWN = ['API_HEALTH_TOKEN'];
+/**
+ * Read by the code and left out of every list on purpose. The first is how often replies are
+ * read, which only tests shorten. The second is Node's own, set by its test runner.
+ */
+const INTERNAL = ['PINGER_REPLY_POLL_SECONDS', 'NODE_TEST_CONTEXT'];
+
+test('.env.example, the usage text and the README table name the same variables, and .env.example sets no value', () => {
+  const v = variableLists();
+  assert.ok(v.usage.includes('PINGER_TRUST_PROXY') && v.usage.length >= 10, 'the usage text was found');
+  assert.ok(v.compose.includes('TUNNEL_TOKEN'));
+  assert.ok(v.readme.includes('PINGER_PUBLIC_PUBLISH_PORT') && v.readme.length >= 10, 'the README table was found');
+  assert.ok(v.read.includes('MOLTED_BASE_URL') && v.read.includes('PINGER_DATA_DIR'), 'the reads in the source were found');
+  const missing = (from: string[], to: string[]) => [...new Set(from)].filter((n) => !to.includes(n));
+  assert.deepEqual(missing([...v.usage, ...v.compose], v.example), [], 'named by the usage text or the compose file and missing from .env.example');
+  assert.deepEqual(missing(v.example, [...v.usage, ...v.compose, ...OWNERS_OWN]), [], 'in .env.example, and neither the usage text nor the compose file knows it');
+  assert.deepEqual(missing([...v.usage, ...v.compose], v.readme), [], 'missing from the "Environment variables" table in README.md');
+  assert.deepEqual(missing(v.readme, [...v.usage, ...v.compose]), [], 'in the README table, and neither the usage text nor the compose file knows it');
+  assert.deepEqual(missing(v.read, [...v.usage, ...INTERNAL]), [], 'read by the code and missing from the usage text');
+  assert.deepEqual(missing(v.usage, v.read), [], 'in the usage text and read nowhere in the code');
+  for (const line of read('.env.example').split('\n')) {
     if (!line.trim() || line.startsWith('#')) continue;
     assert.match(line, /^[A-Z][A-Z0-9_]*=$/, `a line that is not a comment sets a value: ${line.split('=')[0]}`);
   }
+});
+
+test('MOLTED_BASE_URL is described the same way everywhere: for testing against a stand-in, never for an install', () => {
+  const cli = read('src/cli.ts');
+  const lines = [
+    /^ {2}MOLTED_BASE_URL .*$/m.exec(cli)?.[0] ?? '',
+    /^\| `MOLTED_BASE_URL` .*$/m.exec(read('README.md'))?.[0] ?? '',
+    /((?:^#.*\n)+)# MOLTED_BASE_URL=$/m.exec(read('.env.example'))?.[1] ?? '',
+  ];
+  for (const line of lines) assert.match(line, /stand-in/, `a description of MOLTED_BASE_URL does not say what it is for: ${JSON.stringify(line)}`);
+  assert.match(read('AGENTS.md'), /MOLTED_BASE_URL/, 'AGENTS.md tells an agent what the variable is');
 });
 
 test('the stylesheet shown in README.md is the example file in the repository', () => {

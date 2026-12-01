@@ -44,7 +44,7 @@ test('the confirmation of a publishing reply says when notices leave and to how 
     w.seed(3);
     await h.subscribers!.refreshStats();
     const posted = await say(h, threadId, 'publish We are looking into it.');
-    assert.match(posted.answer!, /Subscribers get this by email in 2 minutes, at about 2026-11-27 12:0\d UTC\. The list has 3 confirmed subscribers\. Reply undo before then to take it back and send nothing\./);
+    assert.match(posted.answer!, /Subscribers get this by email in 2 minutes, at about 2026-11-27 12:0\d UTC\. At the last check, just now, 3 addresses had confirmed\. The list is read again when the notices leave, and every address that has confirmed by then gets one\. Reply undo before then to take it back and send nothing\./);
     const updated = await say(h, threadId, 'update Found it.');
     assert.match(updated.answer!, /Subscribers get this by email in 2 minutes/);
     const resolved = await say(h, threadId, 'resolve');
@@ -55,11 +55,15 @@ test('the confirmation of a publishing reply says when notices leave and to how 
 test('the confirmation is honest when nobody has subscribed, and when the count is not known', async () => {
   const { w, h, threadId } = await down();
   try {
-    const unknown = await say(h, threadId, 'publish');
-    assert.match(unknown.answer!, /The number of confirmed subscribers has not been read yet\./);
-    await h.subscribers!.refreshStats();
-    const nobody = await say(h, threadId, 'update Still looking.');
-    assert.match(nobody.answer!, /Nobody has confirmed a subscription yet, so no email goes out\./);
+    // The reply reader asks Molted before it answers. A count of zero is a reading, not a promise.
+    const nobody = await say(h, threadId, 'publish');
+    assert.match(nobody.answer!, /At the last check, just now, no address had confirmed\. The list is read again when the notices leave/);
+    assert.doesNotMatch(nobody.answer!, /Nobody has confirmed|no email goes out/);
+    // When Molted cannot be asked and nothing was ever stored, it says that it does not know.
+    h.fake.failStats = true;
+    h.store.setMeta('subscriber_stats', null);
+    const unknown = await say(h, threadId, 'update Still looking.');
+    assert.match(unknown.answer!, /The number of confirmed addresses has not been read from Molted yet, so how many people get it is not known\./);
   } finally { await w.cleanup(); }
 });
 

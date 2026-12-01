@@ -77,12 +77,17 @@ You need Node 24 or newer.
 ```bash
 git clone https://github.com/chunkydotdev/molted-pinger
 cd molted-pinger
+cp .env.example .env                               # optional here. Your name, an existing Molted key, endpoint tokens
 node --env-file-if-exists=.env src/cli.ts setup --email you@your-address.example
 # open the email from Molted, set a password, then run the same command again
 cp pinger.config.example.json pinger.config.json   # edit alertTo and the checks
 node --env-file-if-exists=.env src/cli.ts check    # run every check once
 npm start                                          # status page on http://127.0.0.1:8377
 ```
+
+The addresses in these examples end in `.example` so that nobody copies a
+real one. Use your own. `setup`, `doctor` and `check` warn when the alert
+address is on a domain that cannot receive mail.
 
 With Docker, write `pinger.config.json` first and put a `PINGER_PASSWORD` in
 `.env` (see `.env.example`). Then:
@@ -119,7 +124,7 @@ docker compose up -d
 
 | Field | Default | Meaning |
 |---|---|---|
-| `alertTo` | required | Where alerts go. Only replies from this address are obeyed |
+| `alertTo` | required | Where alerts go. Only replies from this address are obeyed. An address on a domain reserved for examples and tests (`example.com`, `.example`, `.test` and the like) is accepted with a warning, because nobody reads mail there |
 | `limits.maxEmailsPerDay` | 30 | Hard cap per UTC day. One notice when it is hit, then silence until midnight UTC |
 | `checks[].id` | required | Stable slug, lowercase letters, digits and dashes. State is keyed on it |
 | `checks[].name` | required | Shown in emails and on the page |
@@ -149,7 +154,7 @@ page and no second port.
 | `public.title` | required in `public` | The name of the public status page. One line, at most 80 characters |
 | `public.description` | none | One line under the headline, at most 300 characters |
 | `public.url` | none | Your product's site, `http` or `https`. Shown as a link |
-| `public.pageUrl` | none | The address of the status page itself, `http` or `https`. Email notices link to it |
+| `public.pageUrl` | none | The address of the status page itself, `http` or `https`. Email notices link to it. With subscribers on and no `pageUrl`, `check` and `doctor` warn that the notices carry no link. Leave it out until the hostname exists |
 | `public.logo` | none | A local image file, relative to the config file. PNG, SVG, WebP or JPEG, at most 200 KB. Never a URL. See "Make it yours" |
 | `public.accent` | none | A hex colour such as `#7c3aed`, used for a thin rule along the top and for the dot beside the title when there is no logo |
 | `public.theme` | none | Colours and fonts: `background`, `text`, `muted`, `card`, `border`, `glow`, `font`, `fontFile`, `headingFontFile`. See "Make it yours" |
@@ -180,7 +185,8 @@ Environment variables:
 | `PINGER_CONFIG` | `./pinger.config.json` | Config file |
 | `PINGER_DATA_DIR` | `./data` | Database and Molted key |
 | `MOLTED_API_KEY` | none | Use an existing Molted workspace. `setup` then signs nothing up |
-| `MOLTED_USER_NAME` | part of the address before the `@` | Your full name, for the Molted account `setup` signs up. `--name` wins over it. Alerts are sent as `molted-pinger` either way |
+| `MOLTED_USER_NAME` | part of the address before the `@` | Your full name, for the Molted account `setup` signs up. `--name` wins over it. Read only by the run that signs up. Alerts are sent as `molted-pinger` either way |
+| `MOLTED_BASE_URL` | `https://mailbox.molted.email` | Only for testing against a stand-in for Molted, such as the fake server in this repository. Leave it unset for a real install. While it is set, `setup` and `doctor` say so in a step named `molted_base_url` |
 | `TUNNEL_TOKEN` | none | Only for the Docker tunnel profile |
 | `PINGER_PUBLISH_PORT`, `PINGER_PUBLIC_PUBLISH_PORT` | `8377`, `8378` | Docker only. The ports on the host that the two pages are published on |
 
@@ -219,7 +225,9 @@ at the one moment people look at it.
 3. Look at `http://127.0.0.1:8378`. The same model is at `/api/status` as
    JSON.
 4. Put it on a hostname. With the Docker tunnel, point the hostname at
-   `http://pinger:8378` (see "Expose it with a Cloudflare Tunnel").
+   `http://pinger:8378`. With plain Node and a `cloudflared` of your own on
+   the same machine, it is `http://127.0.0.1:8378` (see "Expose it with a
+   Cloudflare Tunnel").
 5. If you want them, switch on email subscribers (see "Email subscribers").
 
 `pinger.config.public.example.json` is a full example. `AGENTS.md` has the
@@ -239,7 +247,10 @@ It shows:
 - the incidents you posted, with your words and the time of each update.
   Open ones are at the top. Resolved ones stay for 14 days;
 - with subscribers on, a subscribe box, and a line when email notices are
-  still waiting to be sent.
+  still waiting to be sent. The JSON has the same as `notices`, which is
+  `null` when none waits and otherwise a count and one fixed word, for
+  example `{ "waiting": 212, "reason": "daily_limit" }`. An update that is
+  still inside its two minutes of hold is not shown as waiting.
 
 It never shows:
 
@@ -277,6 +288,9 @@ How it behaves:
   day with slow answers, light red a day with a few failures, red a day on
   which fewer than 95% of the checks passed. Hover or tap a bar for the
   date, the percentage and the number of failures.
+- **History comes from the checks, never from your posts.** An outage you
+  post for something the monitor did not see fail leaves that day's bar
+  green and its uptime at 100%.
 - **History starts on the day the monitor first ran.** Days before that, and
   days on which the monitor was off, are short grey bars that read "no
   data". They are never shown as up and never counted in the uptime figure.
@@ -546,6 +560,9 @@ below). Switch it on in the `public` section:
 }
 ```
 
+If the page has no hostname yet, leave `pageUrl` out and add it later.
+`check` and `doctor` then warn that the notices carry no link to the page.
+
 Then run `setup` again (it is safe to re-run) and restart the monitor.
 `setup` creates four things in your Molted workspace: a list with double
 opt-in, a confirmation email template, a journey that sends it when someone
@@ -566,8 +583,12 @@ What happens then:
   Without `pageUrl` the email has no link to the page.
 - **Two minutes of hold.** Notices leave `holdSeconds` (default 120) after
   you publish. The confirmation of every `publish`, `update` and `resolve`
-  says when, and to how many people. Reply `undo` or run `incident undo`
-  before then and nobody is emailed. After that `undo` still removes the
+  says when, and how many addresses had confirmed at the last check and
+  how long ago that was. That count is a reading, not a promise. The list
+  is read again when the notices leave, so someone who confirmed in
+  between still gets one. While an update is inside its hold, `doctor`
+  says so in its `notices` step, with a count it reads at that moment.
+  Reply `undo` or run `incident undo` before then and nobody is emailed. After that `undo` still removes the
   update from the page and tells you plainly that the emails are out. Raise
   `holdSeconds` if you publish by reply and want more time: replies are read
   once a minute.
@@ -643,7 +664,13 @@ checks it.
 
 `setup` and `doctor` exit 0 when ready, 2 when a person has to do something
 and 1 on an error. `"ready"` in their JSON is `true` exactly when the exit
-code is 0. `setup` reports a config file that does not load as a `config`
+code is 0. A step with the status `warning` changes neither. It says that
+something works and is probably not what you want. There are three. An
+alert address on a domain that cannot receive mail, subscribers without
+`public.pageUrl`, and `MOLTED_BASE_URL` pointing the run at a stand-in for
+Molted. `check` prints the first two as well, as `warnings` in its JSON
+and on stderr.
+`doctor` says "The monitor is not running" and exits 1 while it is not. `setup` reports a config file that does not load as a `config`
 step and exits 1. A config file that does not exist yet is fine on the
 first run.
 
@@ -764,6 +791,14 @@ hostname.
    |---|---|
    | `http://pinger:8378` | The public status page, for example on `status.example.com`. No password |
    | `http://pinger:8377` | The private page, behind `PINGER_PASSWORD` |
+
+   `pinger` is the name of the container on the compose network, so these
+   two work for the `cloudflared` container of this compose file and
+   nowhere else. If you run plain Node and a `cloudflared` of your own on
+   the same machine, the services are `http://127.0.0.1:8378` and
+   `http://127.0.0.1:8377`, and steps 3 and 4 do not apply. Set
+   `PINGER_PASSWORD` before you point a hostname at 8377. On `127.0.0.1`
+   the private page has no password until you set one.
 
 3. Put the token in `.env` as `TUNNEL_TOKEN=...`.
 4. Run `docker compose --profile tunnel up -d`.

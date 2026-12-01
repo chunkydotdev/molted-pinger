@@ -49,7 +49,7 @@ const step = (r: Report, id: string) => r.steps.find((s) => s.id === id);
 test('setup with no config file yet is fine: the account comes before the config', async () => {
   const p = await place();
   try {
-    const r = await p.cli(['setup', '--email', 'dev@example.com']);
+    const r = await p.cli(['setup', '--email', 'dev@corp.io']);
     assert.equal(r.code, 0, JSON.stringify(r.report));
     assert.equal(step(r.report, 'config'), undefined, 'a config that is not there yet is not an error');
     assert.equal(step(r.report, 'test_alert')?.status, 'done');

@@ -74,6 +74,36 @@ export function subscriberStats(store: Store): SubscriberStats | null {
   return s && typeof s.active === 'number' && typeof s.pending === 'number' ? s : null;
 }
 
+/**
+ * Read the two counts from Molted and store them with the time. One GET, no email. True when
+ * the stored counts are fresh now. A failure keeps what was stored and is only logged.
+ */
+export async function readSubscriberStats(molted: MoltedClient, store: Store, config: Config, now: number): Promise<boolean> {
+  const setup = subscriberSetup(store);
+  if (!setup || !subscribersEnabled(config)) return false;
+  try {
+    const s = await molted.listStats(setup.listId);
+    store.setMeta(STATS_KEY, { active: s.subscriberCount, pending: s.pendingCount, at: now } satisfies SubscriberStats);
+    return true;
+  } catch (err) {
+    log('subscriber_stats_failed', { status: err instanceof MoltedError ? err.status : -1 });
+    return false;
+  }
+}
+
+/**
+ * What is known about how many people a notice reaches, in one or two sentences. A count is
+ * a reading with a time, never a promise: the list is read again when the notices are queued,
+ * so nothing here may say that nobody will be emailed.
+ */
+export function confirmedText(stats: SubscriberStats | null, now: number): string {
+  if (stats === null) return 'The number of confirmed addresses has not been read from Molted yet';
+  const age = now - stats.at;
+  const when = age < MIN ? 'just now' : `${formatDuration(age)} ago`;
+  const who = stats.active === 0 ? 'no address' : stats.active === 1 ? '1 address' : `${stats.active} addresses`;
+  return `At the last check, ${when}, ${who} had confirmed`;
+}
+
 // ---- addresses ----------------------------------------------------------------------
 
 // Stricter than the RFC on purpose: letters, digits and . _ + - before the @, a plain
@@ -179,13 +209,13 @@ export function noticeDedupeKey(updateId: string, address: string, attempt: numb
  * What a publishing confirmation says about notices: when they leave and to how many
  * people. Empty when notices are off, so a page without subscribers reads as before.
  */
-export function noticePlanText(config: Config, store: Store, update: PostUpdate, how: 'reply' | 'cli'): string {
+export function noticePlanText(config: Config, store: Store, update: PostUpdate, how: 'reply' | 'cli', now: number): string {
   if (!noticesLive(config, store)) return '';
   const hold = config.public!.subscribers.holdSeconds * 1000;
   const stats = subscriberStats(store);
-  const people = stats === null ? 'The number of confirmed subscribers has not been read yet.'
-    : stats.active === 0 ? 'Nobody has confirmed a subscription yet, so no email goes out.'
-    : `The list has ${stats.active} confirmed subscriber${stats.active === 1 ? '' : 's'}.`;
+  // The count is whatever was last stored, so it comes with its age. The command line asks
+  // Molted nothing. The reply reader refreshes it a moment before this is called.
+  const people = `${confirmedText(stats, now)}${stats === null ? ', so how many people get it is not known' : ''}. The list is read again when the notices leave, and every address that has confirmed by then gets one.`;
   const undo = how === 'reply' ? 'Reply undo before then to take it back and send nothing.' : 'Run incident undo with the post id before then to take it back and send nothing.';
   return `Subscribers get this by email ${hold === 0 ? 'now' : `in ${formatDuration(hold)}`}, at about ${formatUtc(update.at + hold)}. ${people} ${undo}`;
 }
@@ -195,7 +225,8 @@ export function undoNoticeText(removed: { run: NoticeRun | null; noticesPending:
   const run = removed.run;
   if (removed.noticesPending) return 'No email was sent to subscribers.';
   if (!run) return '';
-  if (run.sent === 0) return run.recipients === 0 ? 'It had no subscribers to email.' : `No email had gone out yet. All ${run.recipients} notices were cancelled.`;
+  // From the run, which holds what Molted's list said at the moment the notices were queued.
+  if (run.sent === 0) return run.recipients === 0 ? 'The list was read when the hold ended and no address had confirmed then, so no email went out.' : `No email had gone out yet. All ${run.recipients} notices were cancelled.`;
   const left = run.cancelled > 0 ? ` The other ${run.cancelled} were cancelled.` : '';
   return `${run.sent} of ${run.recipients} email notices had already been sent and cannot be recalled.${left}`;
 }
@@ -234,10 +265,22 @@ export function reserveHold(note: BudgetNote, sub: SubscribersConfig, now: numbe
   return null;
 }
 
+/** Published updates whose notices are not queued yet: inside the hold, or past it with no monitor to queue them. */
+export interface HeldNotices {
+  updates: number;
+  /** When the hold of the oldest of them ends, or ended. */
+  firstLeavesAt: string;
+  /** Confirmed addresses as of `recipientsReadAt`. Null when that was never read. The list is read again when the notices leave. */
+  recipients: number | null;
+  recipientsReadAt: string | null;
+}
+
 export interface NoticeHealth {
   waiting: number;
   /** How many updates the waiting notices belong to. */
   updates: number;
+  /** Updates that owe their notices and have none queued yet. Null when there is none. */
+  held: HeldNotices | null;
   reason: NoticeReason;
   /** When the queue moves again, when that is known. */
   until: string | null;
@@ -268,10 +311,27 @@ function activeHold(store: Store, now: number): Hold | null {
   return h && typeof h.until === 'number' && h.until > now ? h : null;
 }
 
-/** Why the queue is not moving right now, or `sending`. Pure: reads the store and the clock. */
-export function noticeHealth(store: Store, config: Config, now: number): NoticeHealth {
+/**
+ * Why the queue is not moving right now, or `sending`. Pure: reads the store and the clock.
+ * `fresh` is a count the caller read from Molted a moment ago (`doctor` does). Without it the
+ * count is the one the monitor last stored, which may be minutes old or missing.
+ */
+export function noticeHealth(store: Store, config: Config, now: number, fresh?: SubscriberStats | null): NoticeHealth {
   const sub = config.public!.subscribers;
   const q = store.noticeQueue();
+  // An update that still owes its notices and is not too old to be emailed at all.
+  const owed = noticesLive(config, store) ? store.unannouncedUpdates().filter((u) => now - u.at <= NOTICE_MAX_AGE_MS) : [];
+  const stats = fresh ?? subscriberStats(store);
+  const firstLeaves = owed.length > 0 ? Math.min(...owed.map((u) => u.at)) + sub.holdSeconds * 1000 : 0;
+  const held: HeldNotices | null = owed.length === 0 ? null : {
+    updates: owed.length, firstLeavesAt: new Date(firstLeaves).toISOString(),
+    recipients: stats ? stats.active : null, recipientsReadAt: stats ? new Date(stats.at).toISOString() : null,
+  };
+  const some = `${owed.length} published update${owed.length === 1 ? ' is' : 's are'}`;
+  const heldWhy = held === null ? ''
+    : firstLeaves > now
+      ? `${some} inside ${owed.length === 1 ? 'its' : 'their'} hold and not emailed yet. The first notices leave at about ${formatUtc(firstLeaves)}, in ${formatDuration(firstLeaves - now)}. ${confirmedText(stats, now)}. The list is read again when the notices leave. Run incident undo with the post id before then and nobody is emailed. `
+      : `${some} past ${owed.length === 1 ? 'its' : 'their'} hold and not emailed yet. ${owed.length === 1 ? 'Its hold' : 'The first hold'} ended at ${formatUtc(firstLeaves)}, ${formatDuration(now - firstLeaves)} ago. The running monitor queues the notices within seconds, so it may not be running. ${confirmedText(stats, now)}. The list is read again when the notices are queued. `;
   const sentThisHour = store.budgetCount('notice', hourWindow(now));
   const sentToday = store.budgetCount('notice', dayWindow(now));
   let reason: NoticeReason = 'idle';
@@ -322,13 +382,13 @@ export function noticeHealth(store: Store, config: Config, now: number): NoticeH
     : reason === 'daily_limit' ? `${n}. Today's budget of ${sub.noticesPerDay} (public.subscribers.noticesPerDay) is used up.${when}${pace}`
     : `${n}. This hour's budget of ${sub.noticesPerHour} (public.subscribers.noticesPerHour) is used up.${when}${pace}`;
   return {
-    waiting: q.waiting, updates: q.updates, reason, until: until === null ? null : new Date(until).toISOString(),
+    waiting: q.waiting, updates: q.updates, held, reason, until: until === null ? null : new Date(until).toISOString(),
     sentThisHour, sentToday, perHour: sub.noticesPerHour, perDay: sub.noticesPerDay,
     // A use of the box that the reserve held back spent its place in the budget and reached nobody.
     confirmationsToday: Math.max(0, store.budgetCount('confirmation', dayWindow(now)) - store.budgetCount('confirmation_unsent', dayWindow(now))),
     confirmationsRefusedToday: store.budgetCount('confirmation_refused', dayWindow(now)),
     budget: { state: note === null ? 'not_read' : unread ? 'unreadable' : 'ok', readAt: note && note.readAt > 0 ? new Date(note.readAt).toISOString() : null },
-    why,
+    why: heldWhy + why,
   };
 }
 
@@ -527,14 +587,7 @@ export class Subscribers {
 
   /** Read the counts from Molted, for the confirmation of a publishing command and for the page. */
   async refreshStats(): Promise<void> {
-    const setup = subscriberSetup(this.store);
-    if (!setup || !subscribersEnabled(this.config)) return;
-    try {
-      const s = await this.molted.listStats(setup.listId);
-      this.store.setMeta(STATS_KEY, { active: s.subscriberCount, pending: s.pendingCount, at: this.now() } satisfies SubscriberStats);
-    } catch (err) {
-      log('subscriber_stats_failed', { status: err instanceof MoltedError ? err.status : -1 });
-    }
+    await readSubscriberStats(this.molted, this.store, this.config, this.now());
   }
 
   // ---- notices ---------------------------------------------------------------------

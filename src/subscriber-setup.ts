@@ -177,23 +177,33 @@ export async function checkSubscriberSetup(client: MoltedClient | null, config: 
   if (!store || !stored) {
     return { steps: [{ id: 'subscribers', status: 'error', owner: 'agent', why: 'Subscribers are switched on in the config, but setup has not created the list, the confirmation template and the journey yet. The page shows no subscribe box.', do: RERUN }], report: null };
   }
-  const notices = noticeHealth(store, config, now);
-  const reserved = notices.reason === 'hourly_reserve' || notices.reason === 'daily_reserve' || notices.reason === 'monthly_reserve';
-  const queue: Step = notices.waiting === 0 || notices.reason === 'sending'
-    ? { id: 'notices', status: 'done', owner: 'agent', why: notices.why }
-    : reserved ? { id: 'notices', status: 'warning', owner: 'agent', why: notices.why, do: 'Nothing, if your alerts should keep that room. To let more notices out, lower public.subscribers.alertReserveHour, alertReserveDay or alertReserveMonth, or move the workspace to a Molted plan with a larger allowance.' }
-    : notices.reason === 'budget_unreadable' ? { id: 'notices', status: 'warning', owner: 'agent', why: notices.why, do: 'Run doctor again in a few minutes and look at the send_budget step. The notices go out on their own once Molted answers.' }
-    : { id: 'notices', status: 'warning', owner: 'agent', why: notices.why, do: 'Waiting notices go out on their own. Raise the budgets under public.subscribers only if your Molted plan has the room for them and for your own alerts.' };
-  const refused = notices.confirmationsRefusedToday;
-  const form: Step = refused === 0
-    ? { id: 'subscribe_box', status: 'done', owner: 'agent', why: `${notices.confirmationsToday} of ${config.public!.subscribers.confirmationsPerDay} subscribe attempts reached Molted today.` }
-    : { id: 'subscribe_box', status: 'warning', owner: 'agent', why: `${refused} subscribe attempt${refused === 1 ? ' was' : 's were'} turned away today because the confirmation budget or a Molted limit was used up, the reserve for your own alerts was reached, or Molted's send budget could not be read. Those visitors were told to check their inbox and got no email.`, do: 'If these are real people, raise public.subscribers.confirmationsPerHour and confirmationsPerDay within what your Molted plan allows. If not, the budget did its job.' };
-  if (!client) return { steps: [queue, form], report: { active: null, pending: null, notices } };
-
+  // The queue step is built last, when the list has been read: a held update is then reported
+  // with the count Molted gave a moment ago, and not with whatever the monitor stored.
   const steps: Step[] = [];
   const nobody = 'Until this is fixed nobody can confirm a subscription.';
   let active: number | null = null;
   let pending: number | null = null;
+  const tail = (): { steps: Step[]; notices: NoticeHealth } => {
+    // When the list could not be read just now, the count is the one the monitor stored, with its age.
+    const notices = noticeHealth(store, config, now, active !== null && pending !== null ? { active, pending, at: now } : null);
+    const reserved = notices.reason === 'hourly_reserve' || notices.reason === 'daily_reserve' || notices.reason === 'monthly_reserve';
+    const queue: Step = notices.waiting === 0 || notices.reason === 'sending'
+      ? { id: 'notices', status: 'done', owner: 'agent', why: notices.why }
+      : reserved ? { id: 'notices', status: 'warning', owner: 'agent', why: notices.why, do: 'Nothing, if your alerts should keep that room. To let more notices out, lower public.subscribers.alertReserveHour, alertReserveDay or alertReserveMonth, or move the workspace to a Molted plan with a larger allowance.' }
+      : notices.reason === 'budget_unreadable' ? { id: 'notices', status: 'warning', owner: 'agent', why: notices.why, do: 'Run doctor again in a few minutes and look at the send_budget step. The notices go out on their own once Molted answers.' }
+      : { id: 'notices', status: 'warning', owner: 'agent', why: notices.why, do: 'Waiting notices go out on their own. Raise the budgets under public.subscribers only if your Molted plan has the room for them and for your own alerts.' };
+    const refused = notices.confirmationsRefusedToday;
+    const form: Step = refused === 0
+      ? { id: 'subscribe_box', status: 'done', owner: 'agent', why: `${notices.confirmationsToday} of ${config.public!.subscribers.confirmationsPerDay} subscribe attempts reached Molted today.` }
+      : { id: 'subscribe_box', status: 'warning', owner: 'agent', why: `${refused} subscribe attempt${refused === 1 ? ' was' : 's were'} turned away today because the confirmation budget or a Molted limit was used up, the reserve for your own alerts was reached, or Molted's send budget could not be read. Those visitors were told to check their inbox and got no email.`, do: 'If these are real people, raise public.subscribers.confirmationsPerHour and confirmationsPerDay within what your Molted plan allows. If not, the budget did its job.' };
+    return { steps: [queue, form], notices };
+  };
+  if (!client) {
+    const t = tail();
+    return { steps: t.steps, report: { active: null, pending: null, notices: t.notices } };
+  }
+
+
   try {
     const list = await client.getList(stored.listId);
     if (!list || list.status === 'archived') {
@@ -226,7 +236,9 @@ export async function checkSubscriberSetup(client: MoltedClient | null, config: 
   } catch (err) {
     steps.push({ id: 'subscriber_list', status: 'error', owner: 'agent', why: `Molted could not be asked about the subscriber list. ${describe(err)}`, do: 'Try again in a minute.' });
   }
-  return { steps: [...steps, await budgetStep(client, config), queue, form], report: { active, pending, notices } };
+  const budget = await budgetStep(client, config);
+  const t = tail();
+  return { steps: [...steps, budget, ...t.steps], report: { active, pending, notices: t.notices } };
 }
 
 /**

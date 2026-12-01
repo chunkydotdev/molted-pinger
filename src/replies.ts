@@ -6,7 +6,7 @@ import { MoltedError, type EnvelopedMessage, type MoltedClient } from './molted.
 import type { Notifier } from './notifier.ts';
 import { MAX_POST_TEXT, cleanText, publishPost, undoPost, updatePost, type PostResult } from './posts.ts';
 import type { Incident, Store } from './store.ts';
-import { noticePlanText, undoNoticeText } from './subscribers.ts';
+import { noticePlanText, noticesLive, readSubscriberStats, undoNoticeText } from './subscribers.ts';
 
 export type BasicCommand =
   | { kind: 'ack' }
@@ -198,7 +198,7 @@ export class ReplyPoller {
     const tail = cmd.kind === 'resolve'
       ? `Post ${post.publicId}. It stays under past incidents on the page for 14 days.`
       : `Post ${post.publicId}. Reply update and your text to add to it, or resolve to close it.`;
-    const notices = noticePlanText(this.config, this.store, update, 'reply');
+    const notices = noticePlanText(this.config, this.store, update, 'reply', this.now());
     return [head, lines.join('\n'), cmd.truncated ? `Your text was cut to ${MAX_POST_TEXT} characters.` : '', notices, tail].filter(Boolean).join('\n\n');
   }
 
@@ -348,6 +348,10 @@ export class ReplyPoller {
             log('reply_ignored', { incident: incident.ref, why: untrusted, command: cmd.kind, ...(answered ? { answered: true } : {}) });
             continue;
           }
+          // The confirmation says how many addresses have confirmed. This process holds the key
+          // and is about to answer, so it asks Molted now and does not quote a count that may be
+          // ten minutes old. One GET. When it fails the answer gives the stored count with its age.
+          if (cmd.kind !== 'undo' && noticesLive(this.config, this.store)) await readSubscriberStats(this.molted, this.store, this.config, this.now());
           this.applyPublishing(incident, id, cmd);
           applied++;
           continue;
