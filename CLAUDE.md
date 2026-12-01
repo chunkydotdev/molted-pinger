@@ -75,10 +75,15 @@ imports carry the `.ts` extension.
   `publish`, `update`, `resolve` with text, and `undo`). Nothing else in an email is ever
   acted on, and no email content reaches a shell, a URL or the config. The
   text of a publishing command is stored and shown escaped on the public
-  page. It is never interpreted.
+  page. It is never interpreted. The one answer to a refused publishing
+  reply is written without any part of that reply, goes to `alertTo` only
+  and exists at most once per incident. Break "once" and watch the flood
+  test fail before changing anything near it.
 - **Subscribers: three rules.** The owner's alerts come first: nothing a
   stranger or a subscriber causes may ask Molted for an email outside the
-  budgets in `public.subscribers`, or while an alert waits in the outbox. A
+  budgets in `public.subscribers`, or while an alert waits in the outbox,
+  or while it would leave less than the alert reserve of what Molted's
+  budget read says is left, or while that cannot be read. A
   notice is one job and one send with a key made from the update and the
   address, never a list broadcast. A subscriber address is written only into
   a queued notice job and is never logged, shown or copied anywhere else.
@@ -118,7 +123,7 @@ src/replies.ts    read replies in incident threads, apply commands
 src/posts.ts      incident posts for the public page: what may be posted, the words, undo
 src/subscribers.ts       the subscribe box and the notice queue for email subscribers
 src/subscriber-setup.ts  the list, template and journey in Molted: create, repair, check
-src/limits.ts     send windows, and the note that Molted said a limit is used up
+src/limits.ts     send windows, the note that Molted said a limit is used up, and its last budget answer
 src/daemon.ts     scheduler: due checks, transitions, incidents, reminders
 src/server.ts     the private status page and JSON API
 src/public.ts     the public status page: its model, HTML and listener

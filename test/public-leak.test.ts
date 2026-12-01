@@ -502,6 +502,20 @@ for (const [flagName, flags] of [['liveStates on', {}], ['liveStates off', { liv
       assert.equal(await w.say(`resolve ${REPLY_RESOLVE}`), 1);
       model = await look('resolved', [REPLY_PUBLISH, REPLY_UPDATE, REPLY_RESOLVE], []);
       assert.ok(model.incidents[0]!.resolvedAt);
+      // The first refused publish from the owner's address was answered, privately and once. The
+      // answer exists, it went to the owner only, and no word of any refused reply is in it or in
+      // any other email: a forged reply cannot use the pinger to carry its text anywhere.
+      const told = h.fake.sends.filter((s) => /could not be verified as coming from you/.test(String(s.payload.text)));
+      assert.equal(told.length, 1, 'one private answer to the refused replies, however many there were');
+      assert.equal(told[0]!.recipientEmail, 'zq-oncall@example.com');
+      assert.equal(told[0]!.threadId, 'zq-thread-77aa');
+      assert.equal(h.fake.sends.filter((s) => s.recipientEmail !== 'zq-oncall@example.com').length, 0, 'nobody else ever gets mail because of a reply');
+      for (const forged of ['zq-forged-dmarc-fail', 'zq-forged-stranger', 'zq-mallory', 'zq-forged-noauth', 'zq-forged-update', 'zq-forged-resolve', 'defaced']) {
+        assert.ok(!JSON.stringify(h.fake.sends).includes(forged), `${forged} is in an email`);
+        assert.ok(!JSON.stringify(h.store.allOutbox()).includes(forged), `${forged} is in the outbox`);
+      }
+      // Its existence is not public either: the pages above were read after it was sent, and say nothing of it.
+      assert.ok(!JSON.stringify(model).includes('verified'));
       // The confirmations went to the owner with private details in them, and none of that is public.
       const outbox = JSON.stringify(h.store.allOutbox());
       assert.ok(outbox.includes('zqr7a1') && outbox.includes(REPLY_PUBLISH), 'the confirmation quotes the post and names the incident, privately');
@@ -590,10 +604,25 @@ test('subscriber addresses and the ids of the Molted list never reach a public s
     w.h.clock.advance(3_600_000);
     fake.failSends = 1;
     await w.run(2);
-    fake.hourlyLimit = 0;
+    // Molted's own pause: the budget read still shows room, and the send is blocked.
+    fake.freeSendsPaused = true;
     w.h.clock.advance(3_600_000);
     await w.run(2);
-    fake.hourlyLimit = null;
+    fake.freeSendsPaused = false;
+    // A day later the budget read fails, with a marked error body, and then answers with marked nonsense.
+    w.h.clock.advance(86_400_000);
+    fake.budgetBody = { error: 'zq-budget-error', message: 'zq-budget-message', tenantId: 'zq-budget-tenant', hourly: { remaining: 'zq-budget-left' } };
+    await w.run(2);
+    assert.equal(w.h.subscribers!.health().reason, 'budget_unreadable');
+    fake.budgetBody = undefined;
+    fake.failBudget = 1;
+    w.h.clock.advance(60_000);
+    await w.run(2);
+    // And a reserve that holds the queue, so that sentence is on the page when it is read below.
+    fake.hourlyLimit = 3;
+    w.h.clock.advance(60_000);
+    await w.run(2);
+    assert.match(w.h.subscribers!.health().reason, /_reserve$/);
     fake.seedSubscriber(w.listId, 'zq-queued@example.com'.replace('queued', 'queued2'));
     w.update(publicId, 'PUBMARK-NOTICE-43 fixed', 'resolved');
     w.h.clock.advance(3_600_000);
@@ -609,7 +638,7 @@ test('subscriber addresses and the ids of the Molted list never reach a public s
     assert.ok(w.subscribeCalls().length >= 3);
     for (const id of Object.values(s.ids())) assert.ok(id.length >= 8);
 
-    const needles = { ...SUBSCRIBER_NEEDLES, ...s.ids(), 'a second queued address': 'zq-queued2@example.com' };
+    const needles = { ...SUBSCRIBER_NEEDLES, ...s.ids(), 'a second queued address': 'zq-queued2@example.com', 'anything from a budget answer': 'zq-budget' };
     const surfaces: Array<[string, string]> = [...s.answers];
     surfaces.push(['the public model', JSON.stringify(buildPublicStatus({ config: w.h.config, store: w.h.store, now: w.h.clock.now() }))]);
     for (const [where, path, init] of [['the public page', '/', {}], ['the public JSON', '/api/status', {}], ['/healthz', '/healthz', {}], ['a GET of the subscribe route', '/subscribe', {}],
@@ -632,6 +661,7 @@ test('subscriber addresses and the ids of the Molted list never reach a public s
     assert.match(page, /PUBMARK-NOTICE-43 fixed/);
     assert.match(page, /email notices? about (a recent update|recent updates) (is|are) still waiting/);
     const events = new Set(s.lines.map((l) => (JSON.parse(l) as { event: string }).event));
-    for (const e of ['subscribe_forwarded', 'subscribe_not_forwarded', 'notices_queued', 'notices_dropped', 'notice_send_failed', 'notice_blocked']) assert.ok(events.has(e), `the log has a ${e} line`);
+    assert.match(page, /the rest of the sending allowance is kept for service alerts/);
+    for (const e of ['subscribe_forwarded', 'subscribe_not_forwarded', 'notices_queued', 'notices_dropped', 'notice_send_failed', 'notice_blocked', 'budget_read_failed']) assert.ok(events.has(e), `the log has a ${e} line`);
   } finally { await s.done(); }
 });

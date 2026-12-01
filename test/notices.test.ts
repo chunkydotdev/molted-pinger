@@ -228,11 +228,15 @@ test('Molted says its own limit is hit: the queue waits for the next window and 
   const w = await world({ noticesPerHour: 100, noticesPerDay: 200 });
   try {
     const readers = w.seed(12);
-    w.h.fake.hourlyLimit = 7;
     w.publish();
     w.h.clock.advance(HOLD);
+    await w.run(1);
+    assert.equal(w.noticeRequests().length, 10);
+    // Something else in the workspace sends in the same minute, and the hour is nearly used up. The
+    // pinger read the budget a moment ago and does not know. Molted's answer to a send tells it.
+    w.h.fake.hourlyLimit = 11;
     await w.run(4);
-    assert.equal(w.noticeRequests().length, 8, 'seven taken and one blocked, then no more requests this hour');
+    assert.equal(w.noticeRequests().length, 12, 'eleven taken and one blocked, then no more requests this hour');
     const blocked = w.noticeRequests().filter((s) => s.status === 'blocked');
     assert.deepEqual(blocked.map((s) => s.reason), ['hourly_limit_exceeded']);
     const health = w.h.subscribers!.health();

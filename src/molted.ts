@@ -88,6 +88,32 @@ export interface ThreadAnswer {
   envelopedMessages: EnvelopedMessage[];
 }
 
+/** One send window of the budget read. `null` for both means the window has no limit. */
+export interface BudgetWindow {
+  limit: number | null;
+  remaining: number | null;
+}
+/** What the workspace may still send, as Molted counts it. */
+export interface SendBudget {
+  hourly: BudgetWindow;
+  daily: BudgetWindow;
+  monthly: BudgetWindow;
+}
+
+/**
+ * One window of the budget read, or null when it is not one. Strict on purpose: a number that
+ * is not there must never be read as "no limit". Only an explicit `null` for the limit and for
+ * what remains means that.
+ */
+function toBudgetWindow(v: unknown): BudgetWindow | null {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
+  const d = v as Record<string, unknown>;
+  const count = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x) && x >= 0;
+  if (d.remaining === null && d.limit === null) return { limit: null, remaining: null };
+  if (!count(d.remaining)) return null;
+  return { limit: count(d.limit) ? Math.floor(d.limit) : null, remaining: Math.floor(d.remaining) };
+}
+
 /** A Molted list, as far as the pinger reads it. */
 export interface ListInfo {
   id: string;
@@ -254,6 +280,20 @@ export class MoltedClient {
 
   async loginToken(next: string): Promise<LoginToken> {
     return (await this.call('POST', '/v1/agent/login-token', { body: { next } })).data as LoginToken;
+  }
+
+  /**
+   * What the workspace may still send this hour, today and this month. Throws when Molted
+   * cannot be asked or answers with anything but three well formed windows, so a caller can
+   * never mistake "could not look" for "plenty left".
+   */
+  async getBudget(): Promise<SendBudget> {
+    const d = obj((await this.call('GET', '/v1/agent/budget')).data);
+    const hourly = toBudgetWindow(d.hourly);
+    const daily = toBudgetWindow(d.daily);
+    const monthly = toBudgetWindow(d.monthly);
+    if (!hourly || !daily || !monthly) throw new MoltedError('Molted returned no send budget', 0, 'bad_budget', null);
+    return { hourly, daily, monthly };
   }
 
   async requestSend(body: SendBody): Promise<SendAnswer> {

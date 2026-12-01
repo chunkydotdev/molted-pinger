@@ -93,7 +93,7 @@ export interface PublicStatus {
 
 export interface PublicNotices {
   waiting: number;
-  reason: 'sending' | 'hourly_limit' | 'daily_limit' | 'delayed';
+  reason: 'sending' | 'hourly_limit' | 'daily_limit' | 'delayed' | 'reserve' | 'budget_unreadable';
 }
 
 /**
@@ -244,12 +244,13 @@ export function buildPublicStatus(opts: { config: Config; store: Store; now: num
   };
 }
 
-/** The waiting notices as the public may see them: a count and one of four fixed words. */
+/** The waiting notices as the public may see them: a count and one of six fixed words. */
 function publicNotices(config: Config, store: Store, now: number): PublicNotices | null {
   if (!noticesLive(config, store)) return null;
   const h = noticeHealth(store, config, now);
   if (!Number.isInteger(h.waiting) || h.waiting <= 0) return null;
-  const reason = h.reason === 'sending' ? 'sending' : h.reason === 'hourly_limit' ? 'hourly_limit' : h.reason === 'daily_limit' || h.reason === 'monthly_limit' ? 'daily_limit' : 'delayed';
+  const reason = h.reason === 'sending' ? 'sending' : h.reason === 'hourly_limit' ? 'hourly_limit' : h.reason === 'daily_limit' || h.reason === 'monthly_limit' ? 'daily_limit'
+    : h.reason === 'hourly_reserve' || h.reason === 'daily_reserve' || h.reason === 'monthly_reserve' ? 'reserve' : h.reason === 'budget_unreadable' ? 'budget_unreadable' : 'delayed';
   return { waiting: h.waiting, reason };
 }
 
@@ -446,6 +447,8 @@ const NOTICE_WHY: Record<PublicNotices['reason'], string> = {
   hourly_limit: 'Sending continues next hour, because of the hourly sending limit.',
   daily_limit: 'Sending continues tomorrow, because of the daily sending limit.',
   delayed: 'Sending is delayed and continues as soon as possible.',
+  reserve: 'Sending is paused for now, because the rest of the sending allowance is kept for service alerts.',
+  budget_unreadable: 'Sending is paused, because the sending allowance could not be checked. It continues when it can be checked again.',
 };
 
 /** "212 email notices about recent updates are still waiting. Sending continues tomorrow, because of the daily sending limit." */

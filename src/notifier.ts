@@ -2,7 +2,7 @@
 // a crash or a Molted outage delays an alert and never loses or doubles it.
 import type { CheckConfig, Config } from './config.ts';
 import type { CheckResult } from './checker.ts';
-import { limitOf, noteMoltedLimit } from './limits.ts';
+import { limitOf, noteMoltedLimit, noteSpend } from './limits.ts';
 import { log } from './log.ts';
 import { MoltedError, mailboxFromSetup, type MoltedClient, type SendAnswer, type SendBody } from './molted.ts';
 import type { Incident, OutboxEvent, OutboxItem, Store } from './store.ts';
@@ -20,6 +20,12 @@ export const RETRYABLE = new Set([
   'trial_not_activated', 'subscription_expired', 'domain_throttled', 'warmup_limit', 'lease_conflict',
   'domain_minute_limit_exceeded', 'domain_hourly_limit_exceeded', 'domain_daily_limit_exceeded',
 ]);
+
+/**
+ * The outbox suffix of the answer to an unverified publishing reply. A confirmation's suffix is
+ * made of the letters and digits of a message id from Molted, so the hyphen keeps the two apart.
+ */
+export const NOT_VERIFIED_SUFFIX = 'not-verified';
 
 export interface AlertingHealth {
   outboxDepth: number;
@@ -208,6 +214,35 @@ export class Notifier {
     });
   }
 
+  /**
+   * The one private answer to a publishing reply that could not be verified. It says what
+   * happened and how to do the same from the command line. Every word of it is the pinger's
+   * own: nothing of the refused reply is passed in, so nothing of it can be passed on.
+   *
+   * At most one per incident, however many such replies arrive. The outbox allows one row per
+   * incident, event and suffix, and this one's suffix is fixed, so the second call writes
+   * nothing. Returns whether this call queued it. It goes to `alertTo` like every outbox row,
+   * in the incident's thread, and counts toward the daily cap.
+   */
+  publishingNotVerified(incident: Incident): boolean {
+    const cli = 'node src/cli.ts incident';
+    const text = [
+      'A reply in this thread asked to change the public status page. It could not be verified as coming from you, so nothing was posted and nothing was changed.',
+      'Publishing by reply works only when Molted reports that your mail provider passed the DMARC check for the message, and it did not report that for this one. The same can be done from the command line, on the machine the pinger runs on.',
+      [
+        `  ${cli} publish --check ${incident.checkId}`,
+        `  ${cli} list`,
+        `  ${cli} update <post id> --text "<what changed>"`,
+        `  ${cli} resolve <post id>`,
+        `  ${cli} undo <post id>`,
+      ].join('\n'),
+      'If you did not send that reply, someone else used your address. Nothing was changed. The commands ack, mute, unmute and status still work by reply.',
+      'This is the only answer of this kind for this incident. Later replies that cannot be verified are ignored without one.',
+      `Incident ${incident.ref}. Sent by molted-pinger.`,
+    ].join('\n\n');
+    return this.store.enqueue({ incidentId: incident.id, checkId: incident.checkId, event: 'reply', suffix: NOT_VERIFIED_SUFFIX, text, now: this.now() }) !== null;
+  }
+
   // ---- sending --------------------------------------------------------------
 
   private async getMailboxId(): Promise<string> {
@@ -288,6 +323,7 @@ export class Notifier {
       mailboxId: await this.getMailboxId(), sendReason: 'molted-pinger daily cap notice',
     });
     if (this.classify(answer) === 'sent') {
+      noteSpend(this.store);
       this.store.setMeta('cap_notice_day', dayKey);
       log('cap_reached', { max });
     } else {
@@ -423,6 +459,8 @@ export class Notifier {
 
     this.store.updateOutbox(item.id, { status: 'sent', sentAt: now, requestId: answer.requestId, lastError: null });
     this.store.setMeta('last_sent_at', now);
+    // Taken off what the last budget read said was left, so the notice queue sees it before the next read.
+    noteSpend(this.store);
     if (answer.status === 'pending_approval') {
       this.noteError(`Molted is holding an email for approval (${answer.reason ?? 'pending_approval'}). Approve it in the Molted app.`);
     }

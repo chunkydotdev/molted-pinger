@@ -502,9 +502,12 @@ incident is posted as `degraded` and a down one as `outage`.
 
 Every publishing reply is answered. If nothing was posted, the answer says
 why (the check has no `public` block, there is no open post to update, the
-incident already has an open post). The one exception is a reply that fails
-the sender check below. That one is ignored without an answer, and the
-reason is in the log (`reply_ignored`).
+incident already has an open post). A reply that fails the sender check
+below is different. The first one of an incident gets one private answer in
+the alert thread, which says that it could not be verified, that nothing
+was posted, and which `incident` command does the same. Later ones of that
+incident are ignored without an answer. The reason is in the log each time
+(`reply_ignored`).
 
 **From the command line**, for agents, and for incidents the monitor did not
 see:
@@ -592,9 +595,14 @@ What you have to know:
   paid Molted plan and higher `noticesPerHour` and `noticesPerDay`. Keep
   the sum of both daily budgets and `limits.maxEmailsPerDay` under what
   your plan allows in a day.
-- **In the first two weeks of a Free workspace, lower `noticesPerDay`** (to
-  5, then 25). Otherwise your own notices can use up the day and a later
-  alert waits until midnight UTC.
+- **The last sends of every hour, day and month are kept for your own
+  alerts.** Before it sends notices or asks for a confirmation email, the
+  pinger reads from Molted what the workspace may still send, and stops
+  while fewer than 5 would be left for the hour, 10 for the day or 20 for
+  the month. So in the first week of a Free workspace, at 20 a day, ten go
+  to subscribers and ten stay free. When Molted cannot say what is left,
+  no subscriber mail goes out until it can, and the page and `doctor` say
+  so in words of their own. Alerts are never held back by this.
 - **The form is limited** per address (one try a day), per visitor (5 an
   hour) and by the confirmation budget. A visitor turned away by a limit
   still sees "Check your inbox" and gets no email.
@@ -613,6 +621,7 @@ What you have to know:
 | `holdSeconds` | 120 | 0 to 3600 |
 | `noticesPerHour`, `noticesPerDay` | 20, 50 | Notices the pinger sends per UTC hour and day |
 | `confirmationsPerHour`, `confirmationsPerDay` | 5, 10 | Uses of the subscribe box that may reach Molted |
+| `alertReserveHour`, `alertReserveDay`, `alertReserveMonth` | 5, 10, 20 | Sends that stay free for your alerts, of what Molted says is left |
 
 ## Commands
 
@@ -689,7 +698,8 @@ Reply to any alert email. The command has to be the first line of your reply.
 | `undo` | Take back the newest update, or the whole post when it has only one |
 
 The last six work only for a check with a `public` block, and only when
-your mail passes DMARC. "Posting incidents" and "Security notes" have the
+your mail passes DMARC. When it does not, you get one answer per incident
+that says nothing was posted. "Posting incidents" and "Security notes" have the
 details. With subscribers on, each of them is also emailed to your
 subscribers after the hold.
 
@@ -719,7 +729,11 @@ thread. Anything else in a reply is ignored.
   has to report that your mail provider's DMARC check for the message came
   out as `pass`. A missing result is a refusal, not a maybe. If your replies
   are refused for this, your address's domain does not pass DMARC at Molted:
-  post from the command line instead.
+  post from the command line instead. The pinger tells you so once per
+  incident, in the alert thread: the reply could not be verified, nothing
+  was posted, and which `incident` command does the same. It never repeats
+  what the refused reply said, never answers anyone but `alertTo`, and
+  stays silent for every later refused reply of that incident.
 - **The Molted key** is in `data/credentials.json` (mode 0600, gitignored).
   It is an admin key for a workspace that only this monitor uses. Do not
   reuse a key from a workspace that holds other mail.
@@ -785,13 +799,16 @@ What is proven and what is not, as of the date in `STATUS.md`.
 - **Unsubscribing from a notice stops all mail from your Molted workspace to
   that address**, not only status notices.
 - **Publishing by reply needs your mail to pass DMARC.** If it does not, the
-  command line is the way to post.
+  pinger tells you once per incident and the command line is the way to
+  post.
 - **One location, one process.** The states, the history and the uptime
   figures are what this one monitor saw from where it runs. If it is off,
   those days are "no data".
 - **A new Free Molted workspace is small.** 20 emails a day in its first
   week, 50 in its second, then 100 a day and 40 an hour, shared by your
-  alerts, confirmation emails and notices. Enough for a few dozen
+  alerts, confirmation emails and notices. The pinger keeps the last 5 of
+  an hour, 10 of a day and 20 of a month free for your alerts, so in the
+  first week ten a day go to subscribers. Enough for a few dozen
   subscribers.
 - **Not run in Docker end to end.** The compose file is validated and the
   image was built once. The tunnel container was never started by this

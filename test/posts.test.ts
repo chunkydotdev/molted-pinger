@@ -299,43 +299,53 @@ test('ack, mute, unmute and status keep working beside a post, and never touch i
 
 // ---- trust -------------------------------------------------------------------------
 
-const REFUSED: Array<[string, Record<string, unknown>]> = [
-  ['a stranger', { from: 'mallory@evil.test' }],
-  ['a lookalike of the owner', { from: 'dev@example.com.evil.test' }],
-  ['no authentication results at all', { noAuth: true }],
-  ['authentication results with no DMARC verdict', { dmarc: null }],
-  ['DMARC none', { dmarc: 'none' }],
-  ['DMARC fail', { dmarc: 'fail' }],
-  ['DMARC temperror', { dmarc: 'temperror' }],
-  ['DMARC written PASS', { dmarc: 'PASS' }],
-  ['a possible spoof flag', { flags: ['possible_spoofed_reply'], injectionRisk: 'none' }],
-  ['a thread anomaly flag', { flags: ['thread_anomaly'], injectionRisk: 'none' }],
-  ['a Reply-To mismatch flag', { flags: ['reply_to_domain_mismatch'], injectionRisk: 'none' }],
-  ['a flag from the future', { flags: ['some_flag_from_the_future'], injectionRisk: 'none' }],
-  ['high injection risk', { injectionRisk: 'high' }],
+// The third entry: the message is from the owner's address, in the right thread and unflagged, and
+// only the proof of its sender is missing. That one case is answered, once per incident, privately
+// (test/refused-reply.test.ts). Everything else is met with silence.
+const REFUSED: Array<[string, Record<string, unknown>, boolean]> = [
+  ['a stranger', { from: 'mallory@evil.test' }, false],
+  ['a lookalike of the owner', { from: 'dev@example.com.evil.test' }, false],
+  ['no authentication results at all', { noAuth: true }, true],
+  ['authentication results with no DMARC verdict', { dmarc: null }, true],
+  ['DMARC none', { dmarc: 'none' }, true],
+  ['DMARC fail', { dmarc: 'fail' }, true],
+  ['DMARC temperror', { dmarc: 'temperror' }, true],
+  ['DMARC written PASS', { dmarc: 'PASS' }, true],
+  ['a possible spoof flag', { flags: ['possible_spoofed_reply'], injectionRisk: 'none' }, false],
+  ['a thread anomaly flag', { flags: ['thread_anomaly'], injectionRisk: 'none' }, false],
+  ['a Reply-To mismatch flag', { flags: ['reply_to_domain_mismatch'], injectionRisk: 'none' }, false],
+  ['a flag from the future', { flags: ['some_flag_from_the_future'], injectionRisk: 'none' }, false],
+  ['high injection risk', { injectionRisk: 'high' }, false],
 ];
 
-for (const [what, over] of REFUSED) {
-  test(`a publishing command with ${what} posts nothing, answers nothing and leaves no public trace`, async () => {
+for (const [what, over, toldOnce] of REFUSED) {
+  test(`a publishing command with ${what} posts nothing, leaves no public trace and ${toldOnce ? 'is answered once, privately, without its text' : 'answers nothing'}`, async () => {
     const { h, inc, threadId } = await down();
     try {
       const empty = JSON.stringify(page(h).incidents);
-      for (const cmd of ['publish FORGED-TEXT', 'update FORGED-TEXT', 'resolve FORGED-TEXT']) {
+      const told: string[] = [];
+      const refused = async (cmd: string) => {
         const r = await say(h, threadId, cmd, over);
-        assert.deepEqual(r, { applied: 0, answer: null }, `${cmd} with ${what}`);
-      }
+        assert.equal(r.applied, 0, `${cmd} with ${what}`);
+        if (r.answer !== null) told.push(r.answer);
+      };
+      for (const cmd of ['publish FORGED-TEXT', 'update FORGED-TEXT', 'resolve FORGED-TEXT']) await refused(cmd);
       assert.equal(h.store.openPosts().length, 0);
       assert.equal(JSON.stringify(page(h).incidents), empty);
       // With a real post open, a forged update or resolve changes nothing either.
       await say(h, threadId, 'publish Real words.');
       const before = JSON.stringify(page(h).incidents);
-      for (const cmd of ['publish FORGED-TEXT', 'update FORGED-TEXT', 'update monitoring FORGED-TEXT', 'resolve FORGED-TEXT', 'resolve']) {
-        const r = await say(h, threadId, cmd, over);
-        assert.deepEqual(r, { applied: 0, answer: null }, `${cmd} with ${what}`);
-      }
+      for (const cmd of ['publish FORGED-TEXT', 'update FORGED-TEXT', 'update monitoring FORGED-TEXT', 'resolve FORGED-TEXT', 'resolve']) await refused(cmd);
       assert.equal(JSON.stringify(page(h).incidents), before);
       assert.ok(!JSON.stringify(page(h)).includes('FORGED-TEXT'));
       assert.equal(h.store.openPostForIncident(inc.id)!.updates.length, 1);
+      // Eight refused commands. At most one of them was answered, and only in the one case above.
+      assert.equal(told.length, toldOnce ? 1 : 0, `${told.length} answers with ${what}`);
+      for (const answer of told) {
+        assert.match(answer, /could not be verified as coming from you, so nothing was posted and nothing was changed\./);
+        assert.ok(!answer.includes('FORGED-TEXT'));
+      }
+      assert.ok(!JSON.stringify(h.fake.sends).includes('FORGED-TEXT'), 'the refused text is in no email at all');
     } finally { await h.cleanup(); }
   });
 }

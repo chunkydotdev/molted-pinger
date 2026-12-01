@@ -134,6 +134,29 @@ export class ReplyPoller {
     return null;
   }
 
+  /**
+   * Only the proof of the sender is missing. The message is in an incident's own thread, its
+   * From address is `alertTo`, and Molted put no flag on it that says it may be forged, may not
+   * belong in this thread or should be kept away from. Then, and only then, a refused
+   * publishing command is answered, to `alertTo`. A stranger gets nothing and learns nothing.
+   */
+  private onlyUnverified(m: EnvelopedMessage): boolean {
+    if (bareAddress(m.metadata.fromEmail) !== this.config.alertTo.toLowerCase()) return false;
+    const g = m.agentGuidance;
+    if (!g || !Array.isArray(g.flags)) return false;
+    if (g.flags.some((x) => x !== 'injection_risk')) return false;
+    return g.recommendedIsolation !== true && g.injectionRisk !== 'high';
+  }
+
+  /**
+   * Tell the owner, once per incident, that a publishing reply was not accepted. The text of
+   * the refused reply never gets here: this takes the incident and nothing else.
+   */
+  private tellNotVerified(incident: Incident, m: EnvelopedMessage): boolean {
+    if (!this.onlyUnverified(m)) return false;
+    return this.notifier.publishingNotVerified(incident);
+  }
+
   private statusText(): string {
     const width = Math.max(...this.config.checks.map((c) => c.name.length));
     const lines = this.config.checks.map((c) => {
@@ -300,7 +323,11 @@ export class ReplyPoller {
         this.store.markProcessed(id, now);
         const refused = this.refusal(m);
         if (refused) {
-          log('reply_ignored', { incident: incident.ref, why: refused });
+          // A DMARC fail on what would have been a publishing command is the one refusal here that
+          // the owner hears about. Every other one, and every other command, stays silent as before.
+          const wanted = this.onlyUnverified(m) ? parseCommand(m.untrustedContent?.bodyText) : null;
+          const answered = wanted !== null && isPublishing(wanted) && !(undoOnly && wanted.kind !== 'undo') && this.tellNotVerified(incident, m);
+          log('reply_ignored', { incident: incident.ref, why: refused, ...(answered ? { answered: true } : {}) });
           continue;
         }
         const cmd = parseCommand(m.untrustedContent?.bodyText);
@@ -315,8 +342,10 @@ export class ReplyPoller {
         if (isPublishing(cmd)) {
           const untrusted = this.publishRefusal(m);
           if (untrusted) {
-            // No post, no answer and nothing public. The log is the only trace.
-            log('reply_ignored', { incident: incident.ref, why: untrusted, command: cmd.kind });
+            // No post and nothing public. The owner is told once per incident, privately, and
+            // without a word of the reply. The log has the rest.
+            const answered = this.tellNotVerified(incident, m);
+            log('reply_ignored', { incident: incident.ref, why: untrusted, command: cmd.kind, ...(answered ? { answered: true } : {}) });
             continue;
           }
           this.applyPublishing(incident, id, cmd);

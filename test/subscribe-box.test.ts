@@ -209,6 +209,9 @@ test('a failed call to Molted frees the address for another try, and a refusal d
   const w = await world({ confirmationsPerHour: 50, confirmationsPerDay: 100 });
   try {
     const server = await w.serve({ trustProxy: true });
+    // Somebody else first, so the send budget is read and it is the subscribe call itself that fails next.
+    await postForm(server.url, { email: 'first@example.com' }, client());
+    await w.h.subscribers!.idle();
     w.h.fake.fail5xx = 1;
     await postForm(server.url, { email: 'ada@example.com' }, client());
     await w.h.subscribers!.idle();

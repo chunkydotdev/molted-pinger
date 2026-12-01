@@ -195,10 +195,17 @@ test('an undo that reached Molted before the hold ended is read before the notic
   } finally { await w.cleanup(); }
 });
 
-test('UNDO has the strict trust of publish: without a DMARC pass nothing is removed and nothing is answered', async () => {
+test('UNDO has the strict trust of publish: without a DMARC pass nothing is removed, and the owner is told so once', async () => {
   const { w, h, threadId } = await down();
   try {
     await say(h, threadId, 'publish');
+    // A stranger and a flagged message first: silence, and they do not use the one answer up.
+    for (const forged of [{ from: 'mallory@evil.test' }, { flags: ['possible_spoofed_reply'] }]) {
+      assert.deepEqual(await say(h, threadId, 'undo', forged), { applied: 0, answer: null }, JSON.stringify(forged));
+    }
+    const first = await say(h, threadId, 'undo', { dmarc: 'none' });
+    assert.equal(first.applied, 0);
+    assert.match(first.answer!, /could not be verified as coming from you, so nothing was posted and nothing was changed\./);
     for (const forged of [{ dmarc: 'none' }, { dmarc: 'fail' }, { noAuth: true }, { dmarc: null }, { from: 'mallory@evil.test' }, { flags: ['possible_spoofed_reply'] }]) {
       assert.deepEqual(await say(h, threadId, 'undo', forged), { applied: 0, answer: null }, JSON.stringify(forged));
     }

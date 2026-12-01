@@ -650,6 +650,7 @@ subscribers on it has these steps on top of the ones in step 4.
 | `subscriber_template` | The confirmation template is published |
 | `subscriber_journey` | A journey sends the confirmation when someone subscribes to that list |
 | `subscriber_journey_active` | That journey is active |
+| `send_budget` | What Molted says the workspace may still send this hour, today and this month, and the reserve kept for alerts. A `warning` means the reserve holds subscriber mail back right now. An `error` means the budget could not be read, and no subscriber mail goes out until it can |
 | `notices` | No email notice is stuck. A `warning` says how many wait and why. They go out on their own |
 | `subscribe_box` | How many uses of the subscribe box reached Molted today. A `warning` means visitors were turned away by a limit |
 
@@ -862,11 +863,18 @@ The limits of a new Free workspace, in numbers. Tell the developer.
 - The pinger keeps subscriber mail inside budgets of its own, so alerts
   keep room. The defaults are 10 confirmation emails and 50 notices a day,
   5 and 20 an hour.
-- In the first two weeks the default notice budget is larger than the whole
-  allowance. Propose `"noticesPerDay": 5` for the first week and `25` for
-  the second, and set it only when the developer agrees. Otherwise their
-  own notices can use up the day and a later alert waits until midnight
-  UTC.
+- On top of those budgets the pinger keeps a reserve for the developer's
+  own alerts. Before it sends notices or lets a use of the subscribe box
+  reach Molted, it reads from Molted what the workspace may still send, and
+  stops while fewer than 5 sends would be left for the hour, 10 for the day
+  or 20 for the month (`alertReserveHour`, `alertReserveDay`,
+  `alertReserveMonth`). Alerts are never held back by it.
+- So in the first week, at 20 a day, ten sends go to subscribers and ten
+  stay free for alerts. In the second week it is 40 and 10.
+- When Molted cannot say what is left, no subscriber mail goes out until it
+  can. The page and `doctor` say that in words of their own, and the
+  `send_budget` step of `doctor` is then an `error`. Run `doctor` again
+  later. Do not lower a reserve to work around it.
 - That is enough for a few dozen subscribers. With 300 subscribers one
   update takes six days to reach everyone at 50 a day. A list of that size
   needs a paid Molted plan and higher budgets.
@@ -882,6 +890,7 @@ The limits of a new Free workspace, in numbers. Tell the developer.
 | `listName` | the title plus " updates" | The name of the list in Molted |
 | `holdSeconds` | 120 | How long a published update waits before its emails leave. 0 to 3600 |
 | `noticesPerHour`, `noticesPerDay` | 20, 50 | Notices per UTC hour and day |
+| `alertReserveHour`, `alertReserveDay`, `alertReserveMonth` | 5, 10, 20 | Sends that stay free for the developer's alerts, of what Molted says is left |
 | `confirmationsPerHour`, `confirmationsPerDay` | 5, 10 | Uses of the subscribe box that may reach Molted |
 
 Never raise a budget on your own. Never put an address on the list
@@ -915,10 +924,14 @@ reply.
   thread with exactly what was posted, or with the reason nothing was.
 - **Publishing by reply needs the developer's mail to pass DMARC.** A
   forged `publish` would deface a public page, so Molted has to report a
-  DMARC pass for the reply. If a `publish` reply gets no answer within two
-  minutes while `ack` works, that is the likely reason. The log line
-  `reply_ignored` says why. The command line below is the fallback and
-  always works.
+  DMARC pass for the reply. When it does not, the first such reply of an
+  incident is answered once, privately, in the alert thread. The answer
+  starts "A reply in this thread asked to change the public status page.
+  It could not be verified as coming from you, so nothing was posted and
+  nothing was changed." and lists the `incident` commands that do the same.
+  Later refused replies of that incident get no answer. The log line
+  `reply_ignored` says why each time. The command line below is the
+  fallback and always works.
 
 **The hold before notices leave.** With subscribers on, the emails for an
 update leave `holdSeconds` after it is published, 2 minutes by default. The
@@ -1031,8 +1044,9 @@ Finish with a short summary. Say each of these.
   to an alert email, add to it with `update <text>`, close it with
   `resolve` and take the last one back with `undo`. A recovery does not
   close a post. The recovery email reminds them.
-- That publishing by reply needs their mail to pass DMARC, and that you can
-  post from the command line for them if their replies get no answer.
+- That publishing by reply needs their mail to pass DMARC. If it does not,
+  they get one answer per incident in the alert thread that says nothing
+  was posted, and you can post from the command line for them.
 - With subscribers on, that each update is emailed after the hold (say the
   number), that `undo` inside the hold stops the emails, the Free plan
   numbers from P7, that the confirm and unsubscribe pages are Molted's own,
@@ -1100,7 +1114,7 @@ working unless you or the developer opened the hostname.
 | `doctor` shows `outbox` as `warning` | Emails are waiting. Read the message. A `cooldown` clears itself within minutes |
 | The status page says the daily limit is reached | Alerts are paused until midnight UTC. Raise `limits.maxEmailsPerDay` if the limit is too low |
 | An alert arrived but replies do nothing | The reply must come from `alertTo`, with the command as its first line. Replies are read once a minute |
-| A `publish` reply gets no answer, while `ack` works | Publishing needs a DMARC pass for the developer's mail, as reported by Molted. The log line `reply_ignored` says why. Post with `incident publish` instead |
+| A `publish` reply is answered with "It could not be verified as coming from you", or gets no answer while `ack` works | Publishing needs a DMARC pass for the developer's mail, as reported by Molted. The pinger says so once per incident and is silent after that. The log line `reply_ignored` says why. Post with `incident publish` instead. If the developer did not send that reply, tell them: someone used their address, and nothing was changed |
 | A `publish` reply is answered with "Nothing was posted" | The answer says why. Usually the check has no `public` block, or the config has no `public` section |
 | `doctor` shows `subscribers` or a `subscriber_...` step as `error` | Run `setup` again. It creates or repairs the list, the confirmation template and the journey. If it says a list of that name exists without double opt-in, ask the developer for another `public.subscribers.listName` |
 | `doctor` shows `notices` as `warning` | Notices are waiting for the next hour or day. They go out on their own. Tell the developer the number and the reason from the message |

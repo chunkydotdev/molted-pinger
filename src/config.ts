@@ -75,6 +75,13 @@ export interface SubscribersConfig {
   /** How many subscribe attempts may reach Molted. Each can cost one confirmation email. */
   confirmationsPerHour: number;
   confirmationsPerDay: number;
+  /**
+   * What stays free for the owner's alerts, of what Molted says the workspace may still send
+   * in the hour, the day and the month. Notices and confirmations stop while fewer would be left.
+   */
+  alertReserveHour: number;
+  alertReserveDay: number;
+  alertReserveMonth: number;
 }
 
 /**
@@ -90,6 +97,9 @@ const SUBSCRIBER_NUMBERS = {
   noticesPerDay: { def: 50, min: 1, max: 100_000 },
   confirmationsPerHour: { def: 5, min: 1, max: 1_000 },
   confirmationsPerDay: { def: 10, min: 1, max: 10_000 },
+  alertReserveHour: { def: 5, min: 0, max: 10_000 },
+  alertReserveDay: { def: 10, min: 0, max: 100_000 },
+  alertReserveMonth: { def: 20, min: 0, max: 1_000_000 },
 } as const;
 type SubscriberNumber = keyof typeof SUBSCRIBER_NUMBERS;
 
@@ -230,6 +240,9 @@ function parseSubscribers(raw: unknown, title: string): SubscribersConfig {
     noticesPerDay: number('noticesPerDay'),
     confirmationsPerHour: number('confirmationsPerHour'),
     confirmationsPerDay: number('confirmationsPerDay'),
+    alertReserveHour: number('alertReserveHour'),
+    alertReserveDay: number('alertReserveDay'),
+    alertReserveMonth: number('alertReserveMonth'),
   };
   if (out.noticesPerHour > out.noticesPerDay) fail('public.subscribers.noticesPerHour', 'must not be larger than noticesPerDay');
   if (out.confirmationsPerHour > out.confirmationsPerDay) fail('public.subscribers.confirmationsPerHour', 'must not be larger than confirmationsPerDay');
