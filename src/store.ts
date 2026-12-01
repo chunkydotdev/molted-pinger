@@ -154,9 +154,10 @@ function toIncident(r: Row): Incident {
 //
 // What the owner publishes to the public status page. A post is never a view of a monitor
 // incident: it has its own random id, its own words, and at most a link to the incident it
-// was written about. `update_id` is stable and unique, and `announced_at` stays NULL until a
-// later slice has told subscribers about that update, so "not announced yet" is
-// `WHERE announced_at IS NULL ORDER BY id`.
+// was written about. `update_id` is stable and unique. `announced_at` is NULL only while an
+// update still owes its subscribers a notice: an update published with notices switched off
+// is stamped the moment it is stored, and one published with them on is stamped when its
+// notices are queued. So "still to announce" is `WHERE announced_at IS NULL ORDER BY id`.
 
 export type PostImpact = 'outage' | 'degraded';
 export type PostStatus = 'investigating' | 'identified' | 'monitoring' | 'resolved';
@@ -204,6 +205,73 @@ CREATE INDEX IF NOT EXISTS public_post_updates_post ON public_post_updates(post_
 CREATE INDEX IF NOT EXISTS public_post_updates_unannounced ON public_post_updates(id) WHERE announced_at IS NULL;
 `;
 
+// ---- subscriber notices: types and schema (the subscriber slice) -------------------
+//
+// Subscribers live in a Molted list. The only place an address is ever written here is a
+// row of `notice_jobs`, and the row is deleted the moment its notice is done. What stays
+// is `notice_runs`, which holds counts and no address. `subscribe_marks` holds a keyed hash
+// of an address that used the subscribe box in the last day, never the address.
+
+export interface NoticeJob {
+  id: number;
+  updateId: string;
+  address: string;
+  /** Times Molted answered "blocked". Part of the dedupe key, because a blocked send uses its key up. */
+  attempt: number;
+}
+
+/** What became of the notices of one update. Counts only. */
+export interface NoticeRun {
+  updateId: string;
+  queuedAt: number;
+  recipients: number;
+  sent: number;
+  /** Not sent: the address is suppressed or no longer subscribed, or Molted refused it for good. */
+  dropped: number;
+  /** Not sent: the update was undone, or subscribers were switched off. */
+  cancelled: number;
+}
+
+/** What `undo` took away. */
+export interface RemovedUpdate {
+  /** The post as it was before the update was removed. */
+  post: PublicPost;
+  update: PostUpdate;
+  /** True when it was the post's only update, so the whole post is gone. */
+  removedPost: boolean;
+  /** True when the removed update had closed the post, which is open again now. */
+  reopened: boolean;
+  /** Null when the update's notices had not been queued yet. */
+  run: NoticeRun | null;
+  /** True when the update was stored while notices were on and had not been stamped yet. */
+  noticesPending: boolean;
+  /** Queued notices that had not gone out and never will. */
+  cancelled: number;
+}
+
+const SUBSCRIBERS_SCHEMA = `
+CREATE TABLE IF NOT EXISTS notice_runs (
+  update_id TEXT PRIMARY KEY, queued_at INTEGER NOT NULL, recipients INTEGER NOT NULL, sent INTEGER NOT NULL DEFAULT 0,
+  dropped INTEGER NOT NULL DEFAULT 0, cancelled INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS notice_jobs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, update_id TEXT NOT NULL, address TEXT NOT NULL, attempt INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL, UNIQUE(update_id, address)
+);
+CREATE TABLE IF NOT EXISTS subscribe_marks (hash TEXT PRIMARY KEY, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS budget_counters (kind TEXT NOT NULL, window TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (kind, window));
+`;
+
+/** Set once the updates that existed before notices could be sent were stamped as announced. */
+const HISTORY_STAMPED_KEY = 'subscribers_history_stamped';
+
+function toRun(r: Row): NoticeRun {
+  return {
+    updateId: r.update_id as string, queuedAt: r.queued_at as number, recipients: r.recipients as number, sent: r.sent as number,
+    dropped: r.dropped as number, cancelled: r.cancelled as number,
+  };
+}
+
 function toOutbox(r: Row): OutboxItem {
   return {
     id: r.id as number, incidentId: r.incident_id as number | null, checkId: r.check_id as string | null, event: r.event as OutboxEvent,
@@ -222,6 +290,15 @@ export class Store {
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
     this.db.exec(POSTS_SCHEMA);
     this.db.exec(SCHEMA);
+    this.db.exec(SUBSCRIBERS_SCHEMA);
+    // History is never emailed. A database from before the subscriber slice holds updates
+    // with an empty mark, and none of them was published with notices on. Stamp them once.
+    if (this.getMeta<number>(HISTORY_STAMPED_KEY) === null) {
+      this.postTx(() => {
+        this.db.prepare('UPDATE public_post_updates SET announced_at = at WHERE announced_at IS NULL').run();
+        this.setMeta(HISTORY_STAMPED_KEY, Date.now());
+      });
+    }
   }
 
   close(): void {
@@ -494,6 +571,8 @@ export class Store {
   createPost(p: {
     title: string; impact: PostImpact; incidentId: number | null; components: Array<{ checkId: string; name: string }>;
     status: PostStatus; text: string; at: number; source: PostSource; sourceMessageId?: string | null;
+    /** True only when subscriber notices are on right now. Otherwise the update is stamped as announced and never emailed. */
+    notify?: boolean;
   }): PublicPost | 'incident_has_open_post' | 'duplicate_message' {
     return this.postTx(() => {
       if (p.sourceMessageId && this.hasUpdateFromMessage(p.sourceMessageId)) return 'duplicate_message';
@@ -503,21 +582,21 @@ export class Store {
         .get(publicId, p.title, p.impact, p.incidentId, p.at, p.status === 'resolved' ? p.at : null) as Row;
       const addComponent = this.db.prepare('INSERT INTO public_post_components(post_id, position, check_id, name) VALUES (?, ?, ?, ?)');
       p.components.forEach((c, i) => addComponent.run(row.id as number, i, c.checkId, c.name));
-      this.db.prepare('INSERT INTO public_post_updates(update_id, post_id, status, text, at, source, source_message_id) VALUES (?, ?, ?, ?, ?, ?, ?)')
-        .run(randomBytes(8).toString('hex'), row.id as number, p.status, p.text, p.at, p.source, p.sourceMessageId ?? null);
+      this.db.prepare('INSERT INTO public_post_updates(update_id, post_id, status, text, at, source, source_message_id, announced_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(randomBytes(8).toString('hex'), row.id as number, p.status, p.text, p.at, p.source, p.sourceMessageId ?? null, p.notify === true ? null : p.at);
       return this.loadPost(row);
     });
   }
 
-  /** Add an update to an open post. A `resolved` update closes it. Updates are never edited or deleted. */
-  addPostUpdate(u: { publicId: string; status: PostStatus; text: string; at: number; source: PostSource; sourceMessageId?: string | null }): PublicPost | 'not_found' | 'already_resolved' | 'duplicate_message' {
+  /** Add an update to an open post. A `resolved` update closes it. An update is never edited. Only `removeLastUpdate` takes one away. */
+  addPostUpdate(u: { publicId: string; status: PostStatus; text: string; at: number; source: PostSource; sourceMessageId?: string | null; notify?: boolean }): PublicPost | 'not_found' | 'already_resolved' | 'duplicate_message' {
     return this.postTx(() => {
       if (u.sourceMessageId && this.hasUpdateFromMessage(u.sourceMessageId)) return 'duplicate_message';
       const row = this.db.prepare('SELECT * FROM public_posts WHERE public_id = ?').get(u.publicId) as Row | undefined;
       if (!row) return 'not_found';
       if (row.resolved_at !== null) return 'already_resolved';
-      this.db.prepare('INSERT INTO public_post_updates(update_id, post_id, status, text, at, source, source_message_id) VALUES (?, ?, ?, ?, ?, ?, ?)')
-        .run(randomBytes(8).toString('hex'), row.id as number, u.status, u.text, u.at, u.source, u.sourceMessageId ?? null);
+      this.db.prepare('INSERT INTO public_post_updates(update_id, post_id, status, text, at, source, source_message_id, announced_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(randomBytes(8).toString('hex'), row.id as number, u.status, u.text, u.at, u.source, u.sourceMessageId ?? null, u.notify === true ? null : u.at);
       if (u.status === 'resolved') this.db.prepare('UPDATE public_posts SET resolved_at = ? WHERE id = ?').run(u.at, row.id as number);
       return this.loadPost(this.db.prepare('SELECT * FROM public_posts WHERE id = ?').get(row.id as number) as Row);
     });
@@ -564,6 +643,200 @@ export class Store {
     return (this.db.prepare(
       'SELECT i.* FROM incidents i JOIN public_posts p ON p.incident_id = i.id WHERE p.resolved_at IS NULL AND i.thread_id IS NOT NULL ORDER BY i.id',
     ).all() as Row[]).map(toIncident);
+  }
+
+  /** The newest post written about this monitor incident, open or resolved. `undo` works on this one. */
+  latestPostForIncident(incidentId: number): PublicPost | null {
+    const r = this.db.prepare('SELECT * FROM public_posts WHERE incident_id = ? ORDER BY id DESC LIMIT 1').get(incidentId) as Row | undefined;
+    return r ? this.loadPost(r) : null;
+  }
+
+  /**
+   * Take the newest update of a post away again, or the whole post when it has only one.
+   * Removing the update that closed a post opens the post again, which is refused when the
+   * incident behind it has another open post by now. Notices of the update that were queued
+   * and not sent are cancelled in the same transaction.
+   */
+  removeLastUpdate(publicId: string): RemovedUpdate | 'not_found' | 'incident_has_open_post' {
+    return this.postTx(() => {
+      const row = this.db.prepare('SELECT * FROM public_posts WHERE public_id = ?').get(publicId) as Row | undefined;
+      if (!row) return 'not_found';
+      const post = this.loadPost(row);
+      const last = this.db.prepare('SELECT id, update_id, announced_at FROM public_post_updates WHERE post_id = ? ORDER BY id DESC LIMIT 1').get(row.id as number) as Row | undefined;
+      const update = post.updates.at(-1);
+      if (!last || !update) return 'not_found';
+      const removedPost = post.updates.length === 1;
+      const reopened = !removedPost && update.status === 'resolved';
+      if (reopened && post.incidentId !== null && this.db.prepare('SELECT 1 FROM public_posts WHERE incident_id = ? AND resolved_at IS NULL AND id != ?').get(post.incidentId, row.id as number)) {
+        return 'incident_has_open_post';
+      }
+      const runRow = this.db.prepare('SELECT * FROM notice_runs WHERE update_id = ?').get(update.id) as Row | undefined;
+      const cancelled = this.cancelNoticesInTx(update.id);
+      this.db.prepare('DELETE FROM public_post_updates WHERE id = ?').run(last.id as number);
+      if (removedPost) {
+        this.db.prepare('DELETE FROM public_post_components WHERE post_id = ?').run(row.id as number);
+        this.db.prepare('DELETE FROM public_posts WHERE id = ?').run(row.id as number);
+      } else if (reopened) {
+        this.db.prepare('UPDATE public_posts SET resolved_at = NULL WHERE id = ?').run(row.id as number);
+      }
+      return {
+        post, update, removedPost, reopened, cancelled, noticesPending: last.announced_at === null,
+        run: runRow ? { ...toRun(runRow), cancelled: toRun(runRow).cancelled + cancelled } : null,
+      };
+    });
+  }
+
+  // ---- subscriber notices ------------------------------------------------------
+
+  /** Updates that still owe their subscribers a notice, oldest first. */
+  unannouncedUpdates(): Array<{ updateId: string; at: number }> {
+    return (this.db.prepare('SELECT update_id, at FROM public_post_updates WHERE announced_at IS NULL ORDER BY id').all() as Row[])
+      .map((r) => ({ updateId: r.update_id as string, at: r.at as number }));
+  }
+
+  /** Mark an update as announced without sending anything. */
+  stampAnnounced(updateId: string, now: number): void {
+    this.db.prepare('UPDATE public_post_updates SET announced_at = ? WHERE update_id = ? AND announced_at IS NULL').run(now, updateId);
+  }
+
+  /** Mark every waiting update as announced without sending anything. Returns how many. */
+  stampAllAnnounced(now: number): number {
+    return Number(this.db.prepare('UPDATE public_post_updates SET announced_at = ? WHERE announced_at IS NULL').run(now).changes);
+  }
+
+  /** An update with the post it belongs to, as they are now. Null once it was undone. */
+  getUpdate(updateId: string): { post: PublicPost; update: PostUpdate } | null {
+    const r = this.db.prepare('SELECT p.* FROM public_posts p JOIN public_post_updates u ON u.post_id = p.id WHERE u.update_id = ?').get(updateId) as Row | undefined;
+    if (!r) return null;
+    const post = this.loadPost(r);
+    const update = post.updates.find((u) => u.id === updateId);
+    return update ? { post, update } : null;
+  }
+
+  /**
+   * Queue one notice per address for an update and stamp the update, in one transaction.
+   * Returns null when the update is gone or was already stamped, so a second call, a
+   * restart or an undo in between can never queue an update twice.
+   */
+  queueNotices(updateId: string, addresses: readonly string[], now: number): number | null {
+    return this.postTx(() => {
+      const u = this.db.prepare('SELECT id FROM public_post_updates WHERE update_id = ? AND announced_at IS NULL').get(updateId);
+      if (!u) return null;
+      const add = this.db.prepare('INSERT INTO notice_jobs(update_id, address, created_at) VALUES (?, ?, ?) ON CONFLICT(update_id, address) DO NOTHING');
+      let n = 0;
+      for (const address of addresses) n += Number(add.run(updateId, address, now).changes);
+      this.db.prepare('INSERT INTO notice_runs(update_id, queued_at, recipients) VALUES (?, ?, ?) ON CONFLICT(update_id) DO NOTHING').run(updateId, now, n);
+      this.db.prepare('UPDATE public_post_updates SET announced_at = ? WHERE update_id = ?').run(now, updateId);
+      return n;
+    });
+  }
+
+  /** The next notices to send, oldest update first. */
+  noticeJobs(limit: number): NoticeJob[] {
+    return (this.db.prepare('SELECT id, update_id, address, attempt FROM notice_jobs ORDER BY id LIMIT ?').all(limit) as Row[])
+      .map((r) => ({ id: r.id as number, updateId: r.update_id as string, address: r.address as string, attempt: r.attempt as number }));
+  }
+
+  /** False once a notice was finished, dropped or cancelled, by this process or by another. */
+  hasNoticeJob(jobId: number): boolean {
+    return this.db.prepare('SELECT 1 FROM notice_jobs WHERE id = ?').get(jobId) !== undefined;
+  }
+
+  /** A notice is done. Its row, and with it the address, is deleted, and the run counts it. */
+  finishNotice(jobId: number, outcome: 'sent' | 'dropped'): void {
+    this.postTx(() => {
+      const r = this.db.prepare('DELETE FROM notice_jobs WHERE id = ? RETURNING update_id').get(jobId) as Row | undefined;
+      if (r) this.db.prepare(`UPDATE notice_runs SET ${outcome} = ${outcome} + 1 WHERE update_id = ?`).run(r.update_id as string);
+    });
+  }
+
+  /** Molted blocked this notice. The next try needs a new dedupe key. */
+  bumpNoticeAttempt(jobId: number): void {
+    this.db.prepare('UPDATE notice_jobs SET attempt = attempt + 1 WHERE id = ?').run(jobId);
+  }
+
+  /** Drop every waiting notice to one address. Returns how many. */
+  dropNoticesFor(address: string): number {
+    return this.postTx(() => {
+      const rows = this.db.prepare('DELETE FROM notice_jobs WHERE address = ? RETURNING update_id').all(address) as Row[];
+      for (const r of rows) this.db.prepare('UPDATE notice_runs SET dropped = dropped + 1 WHERE update_id = ?').run(r.update_id as string);
+      return rows.length;
+    });
+  }
+
+  private cancelNoticesInTx(updateId: string | null): number {
+    const rows = (updateId === null
+      ? this.db.prepare('DELETE FROM notice_jobs RETURNING update_id').all()
+      : this.db.prepare('DELETE FROM notice_jobs WHERE update_id = ? RETURNING update_id').all(updateId)) as Row[];
+    for (const r of rows) this.db.prepare('UPDATE notice_runs SET cancelled = cancelled + 1 WHERE update_id = ?').run(r.update_id as string);
+    return rows.length;
+  }
+
+  /** Cancel every waiting notice, of one update or of all. Returns how many. */
+  cancelNotices(updateId: string | null = null): number {
+    return this.postTx(() => this.cancelNoticesInTx(updateId));
+  }
+
+  /** The addresses that still have a notice waiting. Read only to compare with the list, never shown. */
+  noticeAddresses(): string[] {
+    return (this.db.prepare('SELECT DISTINCT address FROM notice_jobs').all() as Row[]).map((r) => r.address as string);
+  }
+
+  /** How many notices wait, and for how many updates. */
+  noticeQueue(): { waiting: number; updates: number } {
+    const r = this.db.prepare('SELECT COUNT(*) AS waiting, COUNT(DISTINCT update_id) AS updates FROM notice_jobs').get() as Row;
+    return { waiting: Number(r.waiting), updates: Number(r.updates) };
+  }
+
+  noticeRun(updateId: string): NoticeRun | null {
+    const r = this.db.prepare('SELECT * FROM notice_runs WHERE update_id = ?').get(updateId) as Row | undefined;
+    return r ? toRun(r) : null;
+  }
+
+  pruneNoticeRuns(olderThan: number): void {
+    this.db.prepare('DELETE FROM notice_runs WHERE queued_at < ? AND NOT EXISTS (SELECT 1 FROM notice_jobs j WHERE j.update_id = notice_runs.update_id)').run(olderThan);
+  }
+
+  // ---- budgets and the subscribe box -------------------------------------------
+
+  /** How often `kind` happened in a window (see limits.ts for the window names). */
+  budgetCount(kind: string, window: string): number {
+    const r = this.db.prepare('SELECT n FROM budget_counters WHERE kind = ? AND window = ?').get(kind, window) as Row | undefined;
+    return r ? Number(r.n) : 0;
+  }
+
+  budgetAdd(kind: string, window: string, n = 1): void {
+    this.db.prepare('INSERT INTO budget_counters(kind, window, n) VALUES (?, ?, ?) ON CONFLICT(kind, window) DO UPDATE SET n = n + excluded.n').run(kind, window, n);
+  }
+
+  /** Windows sort by name, so everything before a day's name is older than that day. */
+  pruneBudgets(beforeDay: string): void {
+    this.db.prepare('DELETE FROM budget_counters WHERE window < ?').run(beforeDay);
+  }
+
+  /** True when this address hash was marked after `since`. */
+  hasSubscribeMark(hash: string, since: number): boolean {
+    return this.db.prepare('SELECT 1 FROM subscribe_marks WHERE hash = ? AND at > ?').get(hash, since) !== undefined;
+  }
+
+  setSubscribeMark(hash: string, now: number): void {
+    this.db.prepare('INSERT INTO subscribe_marks(hash, at) VALUES (?, ?) ON CONFLICT(hash) DO UPDATE SET at = excluded.at').run(hash, now);
+  }
+
+  clearSubscribeMark(hash: string): void {
+    this.db.prepare('DELETE FROM subscribe_marks WHERE hash = ?').run(hash);
+  }
+
+  pruneSubscribeMarks(olderThan: number): void {
+    this.db.prepare('DELETE FROM subscribe_marks WHERE at < ?').run(olderThan);
+  }
+
+  /** Incidents with a thread whose post got an update after `since`. `undo` has to reach these even when the post is closed. */
+  incidentsWithRecentPosts(since: number): Incident[] {
+    return (this.db.prepare(
+      `SELECT DISTINCT i.* FROM incidents i JOIN public_posts p ON p.incident_id = i.id JOIN public_post_updates u ON u.post_id = p.id
+       WHERE u.at > ? AND i.thread_id IS NOT NULL ORDER BY i.id`,
+    ).all(since) as Row[]).map(toIncident);
   }
 
   // ---- processed reply messages ---------------------------------------------

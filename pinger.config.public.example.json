@@ -4,9 +4,19 @@
     "title": "Acme status",
     "description": "Live state of the Acme website and API.",
     "url": "https://example.com/",
+    "pageUrl": "https://status.example.com/",
     "liveStates": true,
     "attribution": true,
-    "accent": "#7c3aed"
+    "accent": "#7c3aed",
+    "subscribers": {
+      "enabled": true,
+      "listName": "Acme status updates",
+      "holdSeconds": 120,
+      "noticesPerHour": 20,
+      "noticesPerDay": 50,
+      "confirmationsPerHour": 5,
+      "confirmationsPerDay": 10
+    }
   },
   "checks": [
     {

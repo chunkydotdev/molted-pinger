@@ -4,7 +4,8 @@
 // Nothing in this file is automatic. A post exists because the owner said so, in a reply
 // that passed the trust check or on the command line of the machine the pinger runs on.
 import type { Config } from './config.ts';
-import type { Incident, PostImpact, PostSource, PostStatus, PostUpdate, PublicPost, Store } from './store.ts';
+import type { Incident, PostImpact, PostSource, PostStatus, PostUpdate, PublicPost, RemovedUpdate, Store } from './store.ts';
+import { noticesLive } from './subscribers.ts';
 
 export const MAX_POST_TEXT = 500;
 export const MAX_POST_TITLE = 120;
@@ -110,6 +111,8 @@ export function publishPost(store: Store, config: Config, opts: {
   const made = store.createPost({
     title: title.text ?? defaultTitle(impact, names), impact, incidentId: incident?.id ?? null, components,
     status: 'investigating', text: text.text ?? defaultText('investigating', names), at: opts.now, source: opts.source, sourceMessageId: opts.messageId ?? null,
+    // Decided here and now: an update stored while notices are off is never emailed later.
+    notify: noticesLive(config, store),
   });
   if (made === 'duplicate_message') return fail('duplicate_message', 'This reply was already posted.');
   if (made === 'incident_has_open_post') {
@@ -120,7 +123,7 @@ export function publishPost(store: Store, config: Config, opts: {
 }
 
 /** Add an update to an open post. `resolved` closes it and may come without text. Every other status needs text. */
-export function updatePost(store: Store, opts: { publicId: string; status: string; text?: string | null; now: number; source: PostSource; messageId?: string }): PostResult {
+export function updatePost(store: Store, opts: { publicId: string; status: string; text?: string | null; now: number; source: PostSource; messageId?: string; config?: Config }): PostResult {
   const status = opts.status as PostStatus;
   if (status !== 'resolved' && !OPEN_STATUSES.includes(status)) return fail('bad_status', 'The status of an update is investigating, identified or monitoring. Use resolve to close a post.');
   const text = givenText(opts.text, MAX_POST_TEXT);
@@ -131,11 +134,33 @@ export function updatePost(store: Store, opts: { publicId: string; status: strin
   const done = store.addPostUpdate({
     publicId: existing.publicId, status, text: text.text ?? defaultText('resolved', existing.components.map((c) => c.name)),
     at: opts.now, source: opts.source, sourceMessageId: opts.messageId ?? null,
+    // Without a config nobody is emailed. With one, only while notices are on right now.
+    notify: opts.config ? noticesLive(opts.config, store) : false,
   });
   if (done === 'duplicate_message') return fail('duplicate_message', 'This reply was already posted.');
   if (done === 'not_found') return fail('not_found', 'There is no post with that id. Run incident list to see the open ones.');
   if (done === 'already_resolved') return fail('already_resolved', `That post is already resolved (${existing.title}). Publish a new one if it is back.`, existing);
   return { ok: true, post: done, update: done.updates.at(-1)! };
+}
+
+export type UndoResult =
+  | { ok: true; removed: RemovedUpdate }
+  | { ok: false; error: 'not_found' | 'already_open'; message: string };
+
+/**
+ * Take back the newest update of a post, or the whole post when it has only one. It is gone
+ * from the page at once. Notices that were queued and not sent are cancelled. A notice that
+ * already went out cannot be recalled, and the caller says so.
+ */
+export function undoPost(store: Store, publicId: string): UndoResult {
+  const missing = { ok: false as const, error: 'not_found' as const, message: 'There is no post with that id. Run incident list --all to see every post.' };
+  if (!/^[0-9a-f]{12}$/.test(publicId)) return missing;
+  const removed = store.removeLastUpdate(publicId);
+  if (removed === 'not_found') return missing;
+  if (removed === 'incident_has_open_post') {
+    return { ok: false, error: 'already_open', message: 'Taking back the update that closed this post would open it again, and its incident already has another open post. Resolve or undo that one first.' };
+  }
+  return { ok: true, removed };
 }
 
 /** The current status of a post: the status of its newest update. */
