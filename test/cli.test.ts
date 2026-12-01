@@ -5,6 +5,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { FakeMolted } from './fake-molted.ts';
 import { startTarget, tmpDir } from './helpers.ts';
+import { assertReadyAgrees } from './setup-run.ts';
 
 const CLI = join(import.meta.dirname, '..', 'src', 'cli.ts');
 
@@ -17,7 +18,14 @@ function cli(args: string[], env: Record<string, string>, timeoutMs = 15_000): P
     child.stdout.on('data', (d) => { stdout += d; });
     child.stderr.on('data', (d) => { stderr += d; });
     const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error(`cli ${args.join(' ')} did not exit in ${timeoutMs} ms\n${stdout}\n${stderr}`)); }, timeoutMs);
-    child.on('close', (code) => { clearTimeout(timer); resolve({ code, stdout, stderr }); });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      // Every setup and doctor run of this file: ready and the exit code agree.
+      try {
+        if (args[0] === 'setup' || args[0] === 'doctor') assertReadyAgrees(JSON.parse(stdout), code, args.join(' '));
+        resolve({ code, stdout, stderr });
+      } catch (err) { reject(err); }
+    });
   });
 }
 

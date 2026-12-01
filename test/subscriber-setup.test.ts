@@ -6,7 +6,7 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { FakeMolted } from './fake-molted.ts';
 import { tmpDir } from './helpers.ts';
-import { runDoctor, runSetup } from '../src/setup.ts';
+import { runDoctor, runSetup } from './setup-run.ts';
 import { parseConfig, type Config } from '../src/config.ts';
 import { Store } from '../src/store.ts';
 import { subscriberSetup, type SubscriberSetup } from '../src/subscribers.ts';

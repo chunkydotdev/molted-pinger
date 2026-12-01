@@ -7,6 +7,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { FakeMolted } from './fake-molted.ts';
 import { startTarget, tmpDir } from './helpers.ts';
+import { assertReadyAgrees } from './setup-run.ts';
 import { Store } from '../src/store.ts';
 
 const CLI = join(import.meta.dirname, '..', 'src', 'cli.ts');
@@ -38,7 +39,13 @@ async function place(subscribers: Record<string, unknown> | undefined) {
     child.stdout.on('data', (d) => { stdout += d; });
     child.stderr.on('data', (d) => { stderr += d; });
     const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error(`cli ${args.join(' ')} did not exit\n${stdout}\n${stderr}`)); }, 20_000);
-    child.on('close', (code) => { clearTimeout(timer); resolve({ code, stdout, stderr, json: () => JSON.parse(stdout) }); });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      try {
+        if (args[0] === 'setup' || args[0] === 'doctor') assertReadyAgrees(JSON.parse(stdout), code, args.join(' '));
+        resolve({ code, stdout, stderr, json: () => JSON.parse(stdout) });
+      } catch (err) { reject(err); }
+    });
   });
   const run = (extra: Record<string, string> = {}) => {
     const child = spawn(process.execPath, [CLI, 'run'], { env: { ...env, ...extra }, stdio: ['ignore', 'pipe', 'pipe'] });
