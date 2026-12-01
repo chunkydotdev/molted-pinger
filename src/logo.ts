@@ -4,8 +4,7 @@
 // its type and a path made from a hash of the bytes. Where the file lives is not kept, so
 // nothing that is served later can say it.
 import { createHash } from 'node:crypto';
-import { readFileSync, realpathSync, statSync } from 'node:fs';
-import { extname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { AssetError, readAsset } from './assets.ts';
 
 /** 200 KB. A logo is drawn at 28 pixels high, and it is held in memory and sent to every first visitor. */
 export const LOGO_MAX_BYTES = 200 * 1024;
@@ -20,7 +19,7 @@ export interface Logo {
 }
 
 /** What is wrong with `public.logo`, as the rest of a sentence that starts with the field name. */
-export class LogoError extends Error {}
+export { AssetError as LogoError };
 
 type Kind = 'png' | 'svg' | 'webp' | 'jpg';
 const KINDS: Record<Kind, { contentType: string; label: string; favicon: boolean }> = {
@@ -90,60 +89,18 @@ function isKind(kind: Kind, body: Buffer): boolean {
 /**
  * Read and check the logo. `value` is `public.logo` as written and `dir` is the directory of
  * the config file. Every refusal is a `LogoError`, and none of them names a directory.
+ * The path rules are the ones every file named in the config shares (`src/assets.ts`).
  */
 export function loadLogo(value: unknown, dir: string | undefined): Logo {
-  const no = (problem: string): never => {
-    throw new LogoError(problem);
-  };
-  if (typeof value !== 'string' || !value.trim() || value.length > 300 || /[\u0000-\u001f\u007f]/.test(value)) {
-    return no('must be the path of an image file, relative to the config file');
-  }
-  // Never a URL: the page loads nothing from another host.
-  if (/^[a-z][a-z0-9+.-]*:/i.test(value) || value.startsWith('//') || value.startsWith('\\\\')) {
-    return no('must be a local file, not a URL. The page loads nothing from another host');
-  }
-  if (isAbsolute(value)) return no('must be a path relative to the config file');
-  const kind = BY_EXTENSION[extname(value).toLowerCase()];
-  if (!kind) return no('must end in .png, .svg, .webp, .jpg or .jpeg');
-  if (dir === undefined) return no('needs a config file, because the path is relative to it');
-
-  const inside = (root: string, path: string): boolean => {
-    const rel = relative(root, path);
-    return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
-  };
-  const outside = 'must be inside the directory of the config file';
-  // As written first, so a path with `..` in it is refused before the file system is asked anything.
-  const written = resolve(dir, value);
-  if (!inside(resolve(dir), written)) return no(outside);
-  // Then as the file system resolves it, so a symlink cannot lead out either.
-  let real: string;
-  let root: string;
-  try {
-    root = realpathSync(dir);
-    real = realpathSync(written);
-  } catch {
-    return no('names a file that does not exist');
-  }
-  if (!inside(root, real)) return no(outside);
-
-  let body: Buffer;
-  try {
-    const stat = statSync(real);
-    if (stat.isDirectory()) return no('must be a file, not a directory');
-    if (!stat.isFile()) return no('must be a regular file');
-    if (stat.size > LOGO_MAX_BYTES) return no('must be at most 200 KB');
-    body = readFileSync(real);
-  } catch (err) {
-    if (err instanceof LogoError) throw err;
-    return no('names a file that cannot be read');
-  }
-  if (body.length > LOGO_MAX_BYTES) return no('must be at most 200 KB');
+  const { extension, body } = readAsset(value, dir, {
+    noun: 'an image file', extensions: Object.keys(BY_EXTENSION), extensionsText: 'must end in .png, .svg, .webp, .jpg or .jpeg', maxBytes: LOGO_MAX_BYTES, maxText: '200 KB',
+  });
+  const kind = BY_EXTENSION[extension]!;
   const k = KINDS[kind];
   if (!isKind(kind, body)) {
-    const ext = extname(value).toLowerCase();
-    return no(kind === 'svg'
-      ? `is not an SVG image, although its name ends in ${ext}. It has to be text with one svg element as its root`
-      : `is not ${k.label} image, although its name ends in ${ext}`);
+    throw new AssetError(kind === 'svg'
+      ? `is not an SVG image, although its name ends in ${extension}. It has to be text with one svg element as its root`
+      : `is not ${k.label} image, although its name ends in ${extension}`);
   }
   const hash = createHash('sha256').update(body).digest('hex').slice(0, 16);
   return { path: `/logo-${hash}.${kind}`, contentType: k.contentType, body, favicon: k.favicon };

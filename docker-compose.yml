@@ -21,8 +21,9 @@ services:
     volumes:
       - pinger-data:/data
       - ./pinger.config.json:/config/pinger.config.json:ro
-      # The logo of the public status page, if the config names one. "logo": "branding/logo.svg" in
-      # the config is ./branding/logo.svg here and /config/branding/logo.svg in the container.
+      # The logo, the fonts and the stylesheet of the public status page, if the config names any.
+      # "logo": "branding/logo.svg" in the config is ./branding/logo.svg here and
+      # /config/branding/logo.svg in the container.
       - ./branding:/config/branding:ro
 
   # Optional. Makes a page reachable from the internet through Cloudflare.

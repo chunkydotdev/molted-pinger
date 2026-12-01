@@ -11,7 +11,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseConfig, type Config } from '../src/config.ts';
 import { publishPost, updatePost } from '../src/posts.ts';
-import { buildPublicStatus, startPublicServer, type ComponentState } from '../src/public.ts';
+import { buildPublicStatus, pageStyleOf, startPublicServer, type ComponentState } from '../src/public.ts';
 import { buildStatus } from '../src/server.ts';
 import { DAY_MS, Store, dayStartMs, utcDay } from '../src/store.ts';
 import { harness, FAIL, type Harness } from './harness.ts';
@@ -76,11 +76,21 @@ const NEEDLES: Record<string, string> = {
   'the time of the first result of a day': String(DAY_FIRST_AT),
   'the directory the logo file is in': 'zq-brand-assets',
   'the name of the logo file': 'zq-mark-file',
+  'the name of the stylesheet file': 'zq-sheet-file',
+  'the name of the font file': 'zq-font-file',
+  'the name of the heading font file': 'zq-heading-file',
 };
 
 // The logo. Its bytes are public, and where it lives on disk is not: the directory and the
 // file name are marked, and so is the temporary directory that stands in for the install.
 const LOGO_FILE = 'zq-brand-assets/zq-mark-file.svg';
+// The stylesheet and the fonts, the same way: what is in them is public, where they live is not.
+const CSS_FILE = 'zq-brand-assets/zq-sheet-file.css';
+const CSS_TEXT = '.hero h1 { letter-spacing: 0; } /* PUBCSS-5512 */\n';
+const FONT_FILE = 'zq-brand-assets/zq-font-file.woff2';
+const HEADING_FILE = 'zq-brand-assets/zq-heading-file.woff2';
+const fontBytes = (fill: number) => { const b = Buffer.alloc(64, fill); b.write('wOF2', 0, 'latin1'); b.writeUInt32BE(64, 8); return b; };
+const THEME = { customCss: CSS_FILE, theme: { background: '#ffffff', text: '#111111', fontFile: FONT_FILE, headingFontFile: HEADING_FILE } };
 const LOGO_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><rect width="8" height="8" fill="#7c3aed"/></svg>';
 
 type Scenario = 'up' | 'slow' | 'down' | 'stale' | 'never';
@@ -120,6 +130,9 @@ function plant(scenario: Scenario, pub: Record<string, unknown>): { config: Conf
   const dbPath = join(tmp.dir, 'pinger.db');
   mkdirSync(join(tmp.dir, 'zq-brand-assets'));
   writeFileSync(join(tmp.dir, LOGO_FILE), LOGO_SVG);
+  writeFileSync(join(tmp.dir, CSS_FILE), CSS_TEXT);
+  writeFileSync(join(tmp.dir, FONT_FILE), fontBytes(1));
+  writeFileSync(join(tmp.dir, HEADING_FILE), fontBytes(2));
   const config = parseConfig(rawConfig(pub), ENV, { dir: tmp.dir });
   const store = new Store(dbPath);
   const reason = 'connect ECONNREFUSED zq-db-7.internal.example:5432';
@@ -261,6 +274,15 @@ test('the plants are real: the private report and the config carry every kind of
     assert.equal(l.config.public!.logo!.body.toString('utf8'), LOGO_SVG);
     assert.match(l.dir, /pinger-test-/);
   } finally { l.cleanup(); }
+  // The theme: the config as written names the three marked files, and the loaded config holds what is in them.
+  const t = plant('up', { ...THEME, logo: LOGO_FILE });
+  try {
+    const written = JSON.stringify(rawConfig(THEME));
+    for (const what of ['the name of the stylesheet file', 'the name of the font file', 'the name of the heading font file']) assert.ok(written.includes(NEEDLES[what]!), what);
+    assert.equal(t.config.public!.customCss, CSS_TEXT);
+    assert.ok(t.config.public!.theme!.fontFile!.body.equals(fontBytes(1)));
+    assert.ok(t.config.public!.theme!.headingFontFile!.body.equals(fontBytes(2)));
+  } finally { t.cleanup(); }
 });
 
 const FLAGS: Array<[string, Record<string, unknown>]> = [
@@ -269,6 +291,7 @@ const FLAGS: Array<[string, Record<string, unknown>]> = [
   ['attribution off', { attribution: false }],
   ['liveStates and attribution off', { liveStates: false, attribution: false }],
   ['a logo', { logo: LOGO_FILE }],
+  ['a logo, a theme with two font files and a stylesheet', { logo: LOGO_FILE, ...THEME }],
 ];
 
 for (const scenario of ['up', 'slow', 'down', 'stale', 'never'] as Scenario[]) {
@@ -276,7 +299,8 @@ for (const scenario of ['up', 'slow', 'down', 'stale', 'never'] as Scenario[]) {
     test(`nothing private reaches the public listener: first component ${scenario}, ${flagName}`, async () => {
       const w = plant(scenario, flags);
       const logo = w.config.public!.logo;
-      const server = await startPublicServer({ host: '127.0.0.1', port: 0, cacheMs: 0, status: () => buildPublicStatus({ config: w.config, store: w.store, now: T0 }), ...(logo ? { logo } : {}) });
+      const server = await startPublicServer({ host: '127.0.0.1', port: 0, cacheMs: 0, status: () => buildPublicStatus({ config: w.config, store: w.store, now: T0 }), ...(logo ? { logo } : {}), style: pageStyleOf(w.config.public!) });
+      const style = pageStyleOf(w.config.public!);
       try {
         // The model itself, before any rendering.
         const model = buildPublicStatus({ config: w.config, store: w.store, now: T0 });
@@ -311,6 +335,11 @@ for (const scenario of ['up', 'slow', 'down', 'stale', 'never'] as Scenario[]) {
           ['a 405', '/api/status', { method: 'POST', body: 'zq-posted-body' }],
           ['a 404 for the logo by its file name', `/${LOGO_FILE}`, {}],
           ['a 404 for the logo by its bare name', '/zq-mark-file.svg', {}],
+          ['a 404 for the stylesheet by its file name', `/${CSS_FILE}`, {}],
+          ['a 404 for the stylesheet by its bare name', '/zq-sheet-file.css', {}],
+          ['a 404 for a font by its file name', `/${FONT_FILE}`, {}],
+          ['a 404 for a font by its bare name', '/zq-heading-file.woff2', {}],
+          ...(style ? style.fonts.flatMap((f): Array<[string, string, RequestInit]> => [['a font', f.path, {}], ['a HEAD of a font', f.path, { method: 'HEAD' }], ['a 405 on a font', f.path, { method: 'POST', body: FONT_FILE }]]) : []),
           ...(logo ? [['the logo', logo.path, {}], ['a HEAD of the logo', logo.path, { method: 'HEAD' }], ['a 405 on the logo', logo.path, { method: 'POST', body: LOGO_FILE }]] as Array<[string, string, RequestInit]> : []),
         ];
         for (const [where, path, init] of requests) {
@@ -328,6 +357,19 @@ for (const scenario of ['up', 'slow', 'down', 'stale', 'never'] as Scenario[]) {
           assert.equal(await served.text(), LOGO_SVG);
         } else {
           assert.doesNotMatch(html, /<img\b/);
+        }
+        // Not vacuous for the theme: with one, the page carries the stylesheet and names both fonts, and the listener serves them.
+        if (style) {
+          assert.equal(count(html, 'PUBCSS-5512'), 1, 'the stylesheet is on the page');
+          assert.equal(style.fonts.length, 2);
+          for (const f of style.fonts) {
+            assert.ok(html.includes(`url(${f.path})`), 'the page names the font');
+            const served = await fetch(`${server.url}${f.path}`);
+            assert.equal(served.status, 200);
+            assert.ok(Buffer.from(await served.arrayBuffer()).equals(f.body));
+          }
+        } else {
+          assert.doesNotMatch(html, /PUBCSS|@font-face/);
         }
         assert.match(html, /Payments/, 'the page shows the public name');
         assert.match(html, /Search/);

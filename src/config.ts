@@ -2,7 +2,9 @@
 // a value that came out of the environment.
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
+import { AssetError } from './assets.ts';
 import { LogoError, loadLogo, type Logo } from './logo.ts';
+import { ThemeError, loadCustomCss, parseTheme, type ThemeConfig } from './theme.ts';
 
 export class ConfigError extends Error {
   constructor(message: string) {
@@ -52,6 +54,10 @@ export interface PublicConfig {
   accent: string | null;
   /** The logo, read from a local file when the config was loaded. Its bytes are public. Where the file lives is not kept. */
   logo: Logo | null;
+  /** Colours and fonts. Null means the built-in look. The state colours are never part of it. */
+  theme: ThemeConfig | null;
+  /** The owner's stylesheet, as text, read from a local file when the config was loaded. Where the file lives is not kept. */
+  customCss: string | null;
   /** The address of the status page itself, for the link in a notice. Null means notices carry no link. */
   pageUrl: string | null;
   subscribers: SubscribersConfig;
@@ -232,7 +238,7 @@ function parseSubscribers(raw: unknown, title: string): SubscribersConfig {
 
 function parsePublic(raw: unknown, dir: string | undefined): PublicConfig {
   if (!isObject(raw)) fail('public', 'must be an object');
-  noUnknownKeys(raw, ['title', 'description', 'url', 'pageUrl', 'liveStates', 'attribution', 'accent', 'logo', 'subscribers'], 'public.');
+  noUnknownKeys(raw, ['title', 'description', 'url', 'pageUrl', 'liveStates', 'attribution', 'accent', 'logo', 'theme', 'customCss', 'subscribers'], 'public.');
   const title = oneLine(raw.title, 80, 'public.title');
   const description = raw.description === undefined ? null : oneLine(raw.description, 300, 'public.description');
   const url = publicUrl(raw.url, 'public.url');
@@ -261,7 +267,25 @@ function parsePublic(raw: unknown, dir: string | undefined): PublicConfig {
       fail('public.logo', err instanceof LogoError ? err.message : 'could not be read');
     }
   }
-  return { title, description, url, liveStates: flag('liveStates'), attribution: flag('attribution'), accent, logo, pageUrl, subscribers };
+  // The theme and the stylesheet. Like the logo, a bad one stops the start with the field's name.
+  let theme: ThemeConfig | null = null;
+  if (raw.theme !== undefined) {
+    try {
+      theme = parseTheme(raw.theme, dir);
+    } catch (err) {
+      if (err instanceof ThemeError) fail(err.field, err.message);
+      fail('public.theme', 'could not be read');
+    }
+  }
+  let customCss: string | null = null;
+  if (raw.customCss !== undefined) {
+    try {
+      customCss = loadCustomCss(raw.customCss, dir);
+    } catch (err) {
+      fail('public.customCss', err instanceof AssetError ? err.message : 'could not be read');
+    }
+  }
+  return { title, description, url, liveStates: flag('liveStates'), attribution: flag('attribution'), accent, logo, theme, customCss, pageUrl, subscribers };
 }
 
 /**

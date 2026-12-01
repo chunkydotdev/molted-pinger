@@ -89,7 +89,7 @@ test('every colour of the theme is read, in the three hex forms, and stored lowe
 });
 
 const NOT_COLOURS: unknown[] = ['red', 'transparent', 'rgb(0,0,0)', 'rgba(0, 0, 0, 0.5)', 'hsl(0 0% 0%)', 'var(--bg)', 'url(https://example.com/x.png)', '#12', '#12345', '#1234567', '#123456789', '#gggggg',
-  'ffffff', '#fff;', '#fff; } body { display: none', '#fff}</style><script>alert(1)</script>', '#ffffff\n', ' #ffffff', 'linear-gradient(#fff, #000)', '#fff /* x */', 123456, null, true, ['#fff'], ''];
+  'abcdef', '#fff;', '#fff; } body { display: none', '#fff}</style><script>alert(1)</script>', '#ffffff\n', ' #ffffff', 'linear-gradient(#fff, #000)', '#fff /* x */', 123456, null, true, ['#fff'], ''];
 
 for (const field of ['background', 'text', 'muted', 'card', 'border', 'glow']) {
   test(`public.theme.${field} takes a hex colour and nothing else`, () => {
@@ -205,6 +205,8 @@ const REFUSED_FILES: Array<[string, Record<string, unknown>, (dir: string) => vo
   ['a TrueType file', { theme: { fontFile: 'text.ttf' } }, put('text.ttf', Buffer.from([0, 1, 0, 0, 0, 12])), /^public\.theme\.fontFile must end in \.woff2/],
   ['a WOFF 1 file behind a .woff2 name', { theme: { fontFile: 'text.woff2' } }, put('text.woff2', Buffer.concat([Buffer.from('wOFF'), Buffer.alloc(60)])), /^public\.theme\.fontFile is not a WOFF2 font/],
   ['text behind a .woff2 name', { theme: { fontFile: 'text.woff2' } }, put('text.woff2', 'not a font at all, but long enough to hold a header of some kind'), /^public\.theme\.fontFile is not a WOFF2 font/],
+  ['another font format with a header that gives the right length', { theme: { fontFile: 'text.woff2' } }, put('text.woff2', (() => { const b = woff2(64); b.write('OTTO', 0, 'latin1'); return b; })()), /^public\.theme\.fontFile is not a WOFF2 font/],
+  ['a WOFF2 header that gives another length than the file has', { theme: { fontFile: 'text.woff2' } }, put('text.woff2', (() => { const b = woff2(64); b.writeUInt32BE(100, 8); return b; })()), /^public\.theme\.fontFile is not a WOFF2 font/],
   ['a WOFF2 file that is cut short', { theme: { fontFile: 'text.woff2' } }, put('text.woff2', woff2(64).subarray(0, 40)), /^public\.theme\.fontFile is not a WOFF2 font/],
   ['a font one byte over 300 KB', { theme: { fontFile: 'text.woff2' } }, put('text.woff2', woff2(FONT_MAX_BYTES + 1)), /^public\.theme\.fontFile must be at most 300 KB/],
   ['a heading font that is not a font', { theme: { headingFontFile: 'h.woff2' } }, put('h.woff2', 'nope'), /^public\.theme\.headingFontFile is not a WOFF2 font/],
@@ -406,7 +408,7 @@ test('the private page is the same with and without a theme', () => {
     const a = renderPage(buildStatus({ config: themed, store, now }));
     const b = renderPage(buildStatus({ config: plain, store, now }));
     assert.equal(a, b);
-    assert.doesNotMatch(a + JSON.stringify(buildStatus({ config: themed, store, now })), /PRIVATE-CANARY|pinger-text|font-/);
+    assert.doesNotMatch(a + JSON.stringify(buildStatus({ config: themed, store, now })), /PRIVATE-CANARY|pinger-text|\/font-/);
     // Nor does the theme go into the public JSON. It is on the page, and that is all.
     assert.deepEqual(buildPublicStatus({ config: themed, store, now }), buildPublicStatus({ config: plain, store, now }));
   } finally { store.close(); }

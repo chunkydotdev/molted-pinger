@@ -8,7 +8,7 @@ import { log } from './log.ts';
 import { MoltedClient, MoltedError, VERSION, resolveBaseUrl } from './molted.ts';
 import { Notifier } from './notifier.ts';
 import { describePost, publishPost, undoPost, updatePost, type PostResult } from './posts.ts';
-import { buildPublicStatus, startPublicServer } from './public.ts';
+import { buildPublicStatus, pageStyleOf, startPublicServer } from './public.ts';
 import { ReplyPoller } from './replies.ts';
 import { STARTED_KEY, BindRefusedError, assertBindAllowed, buildStatus, startServer, type RunningServer } from './server.ts';
 import { HEARTBEAT_KEY, resolveApiKey, runDoctor, runSetup } from './setup.ts';
@@ -313,6 +313,7 @@ async function cmdRun(): Promise<number> {
       publicServer = await startPublicServer({
         host: publicHost, port: publicPort, status: () => buildPublicStatus({ config, store, now: Date.now() }),
         ...(config.public.logo ? { logo: config.public.logo } : {}),
+        style: pageStyleOf(config.public),
         ...(subscribers ? { subscribe: { open: () => subscribers.open(), handle: (r) => subscribers.subscribe(r), trustProxy: env.PINGER_TRUST_PROXY === '1' } } : {}),
       });
     } catch {
@@ -321,7 +322,7 @@ async function cmdRun(): Promise<number> {
       process.stderr.write('The public status page could not listen on PINGER_PUBLIC_HOST and PINGER_PUBLIC_PORT. Is the port in use?\n');
       return 1;
     }
-    log('public_started', { url: publicServer.url, components: config.checks.filter((c) => c.public).length, logo: config.public.logo ? 'yes' : 'no', subscribers: subscribers ? (noticesLive(config, store) ? 'on' : 'on, waiting for setup') : 'off' });
+    log('public_started', { url: publicServer.url, components: config.checks.filter((c) => c.public).length, logo: config.public.logo ? 'yes' : 'no', theme: pageStyleOf(config.public) ? 'yes' : 'no', subscribers: subscribers ? (noticesLive(config, store) ? 'on' : 'on, waiting for setup') : 'off' });
   }
 
   const refreshMolted = async () => {

@@ -1,0 +1,16 @@
+/* An example stylesheet for the public status page (public.customCss).
+   It is appended after the built-in styles, so a rule here wins.
+   README.md, "Hooks for your stylesheet", lists what you can rely on. */
+
+/* A gradient behind the headline, in place of the built-in glow. */
+.hero::before {
+  inset: 0 -20px;
+  filter: none;
+  border-radius: 16px;
+  background: linear-gradient(120deg, #ccfbf1 0%, #e0f2fe 55%, #ede9fe 100%);
+}
+.hero { padding-left: 28px; padding-right: 28px; }
+
+/* A coloured edge on a component that is not operational. */
+.component[data-state="outage"] { border-left: 4px solid #c8321f; }
+.component[data-state="degraded"] { border-left: 4px solid #b7791f; }

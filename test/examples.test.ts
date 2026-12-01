@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadConfig, parseConfig } from '../src/config.ts';
+import { pageStyleOf } from '../src/public.ts';
 
 const ROOT = join(import.meta.dirname, '..');
 const read = (name: string) => readFileSync(join(ROOT, name), 'utf8');
@@ -39,6 +40,11 @@ test('the plain example publishes nothing, and the public one uses every field u
   assert.deepEqual(Object.keys(raw.public).sort(), Object.keys(loaded).sort());
   assert.deepEqual(Object.keys(raw.public.subscribers).sort(), Object.keys(loaded.subscribers).sort());
   assert.equal(loaded.logo!.contentType, 'image/svg+xml', 'the example logo is a real file in the repository');
+  // The whole theme: every named setting but the two font files, which would need a font in the repository.
+  const theme = (raw.public as unknown as { theme: Record<string, unknown> }).theme;
+  assert.deepEqual(Object.keys(theme).sort(), Object.keys(loaded.theme!).filter((k) => k !== 'fontFile' && k !== 'headingFontFile').sort());
+  assert.ok(loaded.customCss!.includes('linear-gradient'), 'the example stylesheet is a real file too, with the gradient the README shows');
+  assert.ok(pageStyleOf(loaded)!.css.endsWith(loaded.customCss!));
 });
 
 /** The fenced `json` blocks of a document that are whole configs. */

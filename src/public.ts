@@ -8,6 +8,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Config } from './config.ts';
 import { LOGO_PATH, type Logo } from './logo.ts';
+import { ENDS_STYLE, FONT_PATH, type PageStyle } from './theme.ts';
 import { checkHistory, coverageText, percentText, uptimeOver, type DayState } from './history.ts';
 import { CSS, EXT, LOGO, MOLTED_URL, REPO_URL, STARTED_KEY, esc, freshness, type RunningServer } from './server.ts';
 import type { PublicPost, Store } from './store.ts';
@@ -252,7 +253,12 @@ function publicNotices(config: Config, store: Store, now: number): PublicNotices
   return { waiting: h.waiting, reason };
 }
 
+export { pageStyleOf, type PageStyle } from './theme.ts';
+
 // ---- the page -----------------------------------------------------------------
+//
+// The class names and attributes an owner's stylesheet may rely on are listed in README.md
+// under "Hooks for your stylesheet". Changing one of those is a change to a documented surface.
 
 const PUBLIC_CSS = `
 .brand .dot { width: 12px; height: 12px; border-radius: 50%; background: var(--accent, var(--fg)); flex: none; }
@@ -358,7 +364,15 @@ function renderDays(c: PublicComponent, today: string): string {
       <div class="figure dim mono">${figure}</div>`;
 }
 
-export function renderPublicPage(s: PublicStatus): string {
+/**
+ * `style` is the theme and the owner's stylesheet as CSS, appended after everything built in.
+ * Without it the page is the built-in one. It is never part of the model, so the public JSON
+ * does not carry it.
+ */
+export function renderPublicPage(s: PublicStatus, style?: PageStyle | null): string {
+  // Checked again here, although the config already did: CSS that could end the style element is dropped whole.
+  const extra = style && typeof style.css === 'string' && !ENDS_STYLE.test(style.css) ? style.css : '';
+  const overallState = Object.hasOwn(OVERALL_TEXT, s.overall.state) ? s.overall.state : 'unknown';
   const accent = s.page.accent && SAFE_COLOUR.test(s.page.accent) ? s.page.accent.toLowerCase() : null;
   // The logo is an image from this listener and from nowhere else. Anything that is not one of
   // its own paths is dropped, and the page then shows the accent dot as it always did.
@@ -372,7 +386,7 @@ export function renderPublicPage(s: PublicStatus): string {
 <h2>${esc(g.name ?? (onlyUngrouped ? 'Components' : 'Other'))}</h2>${g.components.map((c) => {
     const state = STATES.has(c.state) ? c.state : 'unknown';
     return `
-    <div class="card">
+    <div class="card component" data-state="${state}">
       <div class="row"><span class="name">${esc(c.name)}</span><span class="state mono ${state}">${STATE_LABEL[state]}</span></div>${renderDays(c, today)}
     </div>`;
   }).join('')}`).join('');
@@ -385,9 +399,9 @@ export function renderPublicPage(s: PublicStatus): string {
   const post = (i: PublicIncident) => {
     const impact = i.impact === 'outage' ? 'outage' : 'degraded';
     const updates = i.updates.map((u) => `
-      <div class="update"><div class="row"><span class="tag mono">${UPDATE_LABEL.get(u.status) ?? 'Update'}</span><span class="dim mono">${when(u.at)}</span></div><p>${esc(u.text)}</p></div>`).join('');
+      <div class="update" data-status="${UPDATE_LABEL.has(u.status) ? u.status : 'update'}"><div class="row"><span class="tag mono">${UPDATE_LABEL.get(u.status) ?? 'Update'}</span><span class="dim mono">${when(u.at)}</span></div><p>${esc(u.text)}</p></div>`).join('');
     return `
-    <div class="card post">
+    <div class="card post" data-state="${i.resolvedAt ? 'resolved' : 'open'}" data-impact="${impact}">
       <div class="row"><span class="title">${esc(i.title)}</span><span class="state mono ${i.resolvedAt ? 'operational' : impact}">${i.resolvedAt ? 'Resolved' : STATE_LABEL[impact]}</span></div>
       ${i.components.length > 0 ? `<div class="dim affects">Affects ${esc(i.components.join(', '))}</div>` : ''}${updates}
     </div>`;
@@ -418,8 +432,8 @@ export function renderPublicPage(s: PublicStatus): string {
     : '<footer class="plain">This page refreshes every minute.</footer>';
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="refresh" content="60"><meta name="robots" content="index, follow"><meta name="referrer" content="no-referrer"><title>${esc(s.overall.text)} · ${esc(s.page.title)}</title>${icon}<style>${CSS}${PUBLIC_CSS}${logo ? LOGO_CSS : ''}${subscribe ? SUBSCRIBE_CSS : ''}${PUBLIC_CSS_SMALL}${accent ? `:root { --accent: ${accent}; }` : ''}</style></head>
-<body${accent ? ' class="accented"' : ''}><main>
+<meta http-equiv="refresh" content="60"><meta name="robots" content="index, follow"><meta name="referrer" content="no-referrer"><title>${esc(s.overall.text)} · ${esc(s.page.title)}</title>${icon}<style>${CSS}${PUBLIC_CSS}${logo ? LOGO_CSS : ''}${subscribe ? SUBSCRIBE_CSS : ''}${PUBLIC_CSS_SMALL}${accent ? `:root { --accent: ${accent}; }` : ''}${extra ? `\n${extra}` : ''}</style></head>
+<body${accent ? ' class="accented"' : ''} data-state="${overallState}"><main>
 <nav class="top"><span class="brand">${mark}<span>${esc(s.page.title)}</span></span>${link ? `<a class="oss" href="${esc(link.href)}" ${EXT}>${esc(link.host)}</a>` : ''}</nav>
 <section class="hero"><p class="eyebrow mono">Status at ${esc(s.generatedAt.slice(0, 19).replace('T', ' '))} UTC</p><h1 class="display">${esc(s.overall.text)}.</h1>${s.page.description ? `<p class="sub">${esc(s.page.description)}</p>` : ''}</section>${current}${groups}${key}
 <h2>Past incidents</h2>${incidents}${subscribe}
@@ -561,7 +575,12 @@ export async function startPublicServer(opts: {
   subscribe?: { open: () => boolean; handle: (r: SubscribeRequest) => 'ok' | 'invalid'; trustProxy: boolean };
   /** The owner's logo, already read and checked. Without it the listener serves no image at all. */
   logo?: Logo;
+  /** The theme and the owner's stylesheet, and the font files to serve. Without it the page is the built-in one. */
+  style?: PageStyle | null;
 }): Promise<RunningServer> {
+  const style = opts.style ?? null;
+  // Fonts, by their exact paths. Each is the bytes that were read when the config was loaded.
+  const fonts = new Map((style?.fonts ?? []).filter((f) => FONT_PATH.test(f.path)).map((f) => [f.path, f.body]));
   // Checked once more here: the path is compared exactly, and it has to be one of a logo's own.
   const logo = opts.logo && LOGO_PATH.test(opts.logo.path) ? opts.logo : null;
   const cacheMs = opts.cacheMs ?? 5_000;
@@ -595,11 +614,17 @@ export async function startPublicServer(opts: {
       res.end(req.method === 'HEAD' ? undefined : logo.body);
       return;
     }
+    const font = fonts.get(path ?? '');
+    if (font) {
+      res.writeHead(200, { ...HEADERS, 'content-type': 'font/woff2', 'content-length': String(font.length), 'cache-control': 'public, max-age=31536000, immutable', 'content-security-policy': LOGO_CSP });
+      res.end(req.method === 'HEAD' ? undefined : font);
+      return;
+    }
     if (path !== '/' && path !== '/api/status') return send(404, text, 'Not found.\n');
     let body: string;
     try {
       const status = current();
-      body = path === '/' ? renderPublicPage(status) : JSON.stringify(status);
+      body = path === '/' ? renderPublicPage(status, style) : JSON.stringify(status);
     } catch {
       // Whatever went wrong is not the public's to read.
       return send(500, text, 'Could not build the status.\n');
@@ -607,8 +632,10 @@ export async function startPublicServer(opts: {
     return send(200, path === '/' ? 'text/html; charset=utf-8' : 'application/json', body, {
       'cache-control': 'public, max-age=30',
       // The page may post its one form to this listener, and only while the box is shown.
-      // It may load an image from this listener, and only when there is a logo.
-      ...(path === '/' && (boxOpen || logo) ? { 'content-security-policy': `${csp(boxOpen ? "'self'" : "'none'")}${logo ? "; img-src 'self'" : ''}` } : {}),
+      // It may load an image from this listener, and only when there is a logo, and a font
+      // from this listener, and only when there is a font file. Nothing else is ever allowed in,
+      // whatever the owner's stylesheet asks for.
+      ...(path === '/' && (boxOpen || logo || fonts.size > 0) ? { 'content-security-policy': `${csp(boxOpen ? "'self'" : "'none'")}${logo ? "; img-src 'self'" : ''}${fonts.size > 0 ? "; font-src 'self'" : ''}` } : {}),
     });
   });
   server.requestTimeout = 15_000;
