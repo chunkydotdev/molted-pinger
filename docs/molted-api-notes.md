@@ -107,3 +107,7 @@ one changes, change this file and the fake together.
     the DMARC verdict is about (the From header). The pinger relies on both
     being about the same address and has not checked a message where the
     two differ.
+12. The alert email of a check on the public page lists three more reply
+    commands. Molted already flags an honest reply that quotes the alert as
+    a low injection risk. That the longer list does not raise it to high,
+    which the pinger refuses, is not checked.

@@ -588,6 +588,25 @@ The cost is that an owner whose mail does not pass DMARC hears nothing when
 they reply `publish`. `README.md` and `AGENTS.md` say so and point to the
 command line. Nothing was loosened for the other commands.
 
+The four facts about this check:
+
+1. **How it was driven to fail.** With the rule switched off, loosened to
+   "anything but a fail", and made to let missing authentication results
+   through, one at a time. Each time the tests for the refused cases failed
+   (four, four and one of them) and so did both reply tests of the leak
+   guard, on the forged text reaching the page. Answering a refused command
+   was tried as a break too and failed five tests.
+2. **What has no branch.** It reads one field. SPF and DKIM are not looked
+   at on their own. It does not check that the address DMARC passed for is
+   the address in `fromEmail` (`molted-api-notes.md`, assumption 11). A
+   medium injection risk passes, as it does for `ack`. Someone who can send
+   authenticated mail as `alertTo` (a stolen mailbox, a forwarding rule) can
+   publish. That is the owner's account and no check here can tell.
+3. **What share of real replies it has run on.** None. Every test uses the
+   fake Molted server. No real reply has been through it.
+4. **What invalidates it.** Molted changing what `emailAuth.dmarc` means,
+   or reporting a pass it did not verify. The fake would keep passing.
+
 **Not posting twice.** Two locks. The list of processed message ids, which
 every command already had, is written before a reply is acted on and
 survives a restart. And every update made from a reply stores that message's
