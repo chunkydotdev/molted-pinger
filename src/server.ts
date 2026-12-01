@@ -137,6 +137,7 @@ export const CSS = `
 :root { color-scheme: light; --bg: #fff; --fg: #0a0a0a; --dim: #737373; --line: #e5e5e5; --muted: #f5f5f5; --ok: #1f8a4c; --slow: #b7791f; --down: #c8321f; }
 * { box-sizing: border-box; }
 html, body { margin: 0; }
+html { overflow-x: clip; }
 body { background: var(--bg); color: var(--fg); overflow-x: clip; font: 15px/1.55 "Switzer", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; }
 a { color: inherit; text-underline-offset: 3px; }
 main { max-width: 820px; margin: 0 auto; padding: 28px 20px 56px; }

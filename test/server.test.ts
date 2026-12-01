@@ -133,3 +133,11 @@ test('the headline says what is wrong in words', async () => {
     assert.match(await (await fetch(`${up.url}/`)).text(), /<h1[^>]*>[^<]*Everything is up/);
   } finally { await down.close(); await up.close(); }
 });
+
+test('the page cannot scroll sideways: the wide glow is clipped at the root, not only at body', async () => {
+  const s = await startServer({ host: '127.0.0.1', port: 0, password: undefined, status: () => status() });
+  try {
+    const html = await (await fetch(`${s.url}/`)).text();
+    assert.match(html, /html \{[^}]*overflow-x: clip/);
+  } finally { await s.close(); }
+});
