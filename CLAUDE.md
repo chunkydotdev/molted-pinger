@@ -97,6 +97,9 @@ docs/             design, Molted API notes
 
 ## Related
 
-The Molted product repo is separate (`chunkydotdev/molted-mail`). Its public
+Molted itself is a separate product and its source is not public. Never write
+its file names, line numbers, issue numbers, commit hashes or how it is built
+inside into this repository, its issues or its pull requests: describe how
+the public API behaves, and cite the public reference. Its public
 agent reference is https://molted.email/skill.md. Product changes to Molted
 never go in this repo.

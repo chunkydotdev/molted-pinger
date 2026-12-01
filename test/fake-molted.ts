@@ -242,7 +242,7 @@ export class FakeMolted {
     if (method === 'POST' && path === '/api/auth/sign-in/email') {
       const ok = this.accountEmail && this.password && String(body.email ?? '').toLowerCase() === this.accountEmail.toLowerCase() && body.password === this.password;
       if (!ok) return this.json(res, 401, { code: 'INVALID_EMAIL_OR_PASSWORD', message: 'Invalid email or password' });
-      this.sessionCookie = `better-auth.session_token=${randomUUID()}`;
+      this.sessionCookie = `session_token=${randomUUID()}`;
       return this.json(res, 200, { token: null, user: { id: randomUUID(), email: this.accountEmail } }, {
         'set-cookie': `${this.sessionCookie}; Path=/; HttpOnly; SameSite=Lax`,
       });
@@ -331,7 +331,7 @@ export class FakeMolted {
     this.mailboxDisplayName = String(body.name);
     this.ownerHuman = false;
     this.plan = 'trial';
-    this.sessionCookie = `better-auth.session_token=${randomUUID()}`;
+    this.sessionCookie = `session_token=${randomUUID()}`;
     if (this.dropSignUpAnswer) {
       this.dropSignUpAnswer = false;
       res.destroy();

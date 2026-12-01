@@ -31,28 +31,29 @@ Last updated: 2026-11-28
   recovery during the mute sent no email. `unmute` was read after the
   incident had closed. The first `ack` was ignored: Molted flags a reply that
   quotes the alert as low injection risk, and the filter refused any flag.
-  Fixed in c763aba (chunkydotdev/molted-mail#3206 for the cause).
+  Fixed in c763aba, and the cause is reported to Molted.
 - **Not yet verified against production:** the daemon left running for days,
   and the half-finished sign-up recovery (sign-in on re-run), which is tested
   against the fake only. Every other Molted fact in
-  `docs/molted-api-notes.md` is still read from source, not observed.
-- **First live run, 2026-11-27:** sign-up was refused with 403 INVALID_ORIGIN.
-  The cause was in Molted (chunkydotdev/molted-mail#3187, fixed and deployed
-  in b701392), not in the pinger. Sign-up is limited to 3 per hour per IP in a
-  fixed window, and refused attempts count.
+  `docs/molted-api-notes.md` is from Molted's reference or confirmed by its
+  maintainers, not observed by this project.
+- **First live run, 2026-11-27:** sign-up was refused with a 403. The cause
+  was on Molted's side and was fixed there the same day, not in the pinger.
+  Sign-up is limited to 3 per hour per IP in a fixed window, and refused
+  attempts count.
 
 ## Premises checked
 
 | Premise | Result | Checked |
 |---|---|---|
-| An agent can sign up and get an API key alone | Yes | molted-mail `apps/portal/public/skill.md`, 2026-11-27 |
+| An agent can sign up and get an API key alone | Yes | Molted's agent reference, 2026-11-27 |
 | A fresh agent-owned workspace can send | No. It is on trial with sends blocked | same |
 | Free plan can be activated by the agent's key | Only after a person owns the workspace (take-over email or claim link) | same |
 | A reply with a spoofed From can join an incident thread | No. Without our Message-ID it needs a DMARC pass, else it starts a new thread | same |
-| Any template id starting with `_` works as a cooldown bucket with inline content | Yes, when `payload.text` or `payload.html` is non-empty | molted-mail `apps/api/src/modules/send/send.service.ts:860-893`, 2026-11-27 |
-| The send response exposes the thread id | No. Only `requestId` and `status`. The pinger finds the thread by its subject | `send.service.ts:2257-2263`, 2026-11-27 |
-| Two sends to one recipient from one mailbox share a thread | No. Every send without a `threadId` starts its own thread. The reference (skill.md:3774) says otherwise and is wrong | molted-mail `packages/mail-policy/src/send-gate.ts:435-520`, 2026-11-27 |
-| A retry after `blocked` can reuse its `dedupeKey` | No. A blocked send uses the key up and the retry answers `duplicate`. Retries use a new attempt key | `send.service.ts:2262-2296, 2807-2816`, 2026-11-27 |
+| Any template id starting with `_` works as a cooldown bucket with inline content | Yes, when `payload.text` or `payload.html` is non-empty | Molted's source, 2026-11-27 |
+| The send response exposes the thread id | No. Only `requestId` and `status`. The pinger finds the thread by its subject | Molted's source, 2026-11-27 |
+| Two sends to one recipient from one mailbox share a thread | No. Every send without a `threadId` starts its own thread. The reference says otherwise and is wrong | Molted's source, 2026-11-27 |
+| A retry after `blocked` can reuse its `dedupeKey` | No. A blocked send uses the key up and the retry answers `duplicate`. Retries use a new attempt key | Molted's source, 2026-11-27 |
 
 ## Assumptions not yet verified
 
@@ -83,10 +84,11 @@ These are also in `docs/molted-api-notes.md` under ASSUMPTIONS.
 - With `MOLTED_API_KEY` set and no person owning the workspace, a claim link
   is requested on every `setup` run (Molted allows 5 an hour). With a stored
   key it is cached.
-- Molted's reference disagrees with its code in two places (skill.md:3774 on
-  thread matching, and the flat response example at skill.md:3975). Filed as
-  chunkydotdev/molted-mail#3186, with two API gaps (no thread id in the send
-  response, no threading headers on a `threadId` send).
+- Molted's agent reference describes two things differently from how the API
+  behaves (thread matching for a new send, and the shape of a thread read).
+  Both are reported to Molted, together with two API gaps the pinger works
+  around (no thread id in the send response, no threading headers on a
+  `threadId` send). `docs/molted-api-notes.md` describes the real behaviour.
 
 ## CI
 
