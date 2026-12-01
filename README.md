@@ -1,16 +1,26 @@
 # molted-pinger
 
-A small self-hosted endpoint monitor. It checks your HTTP endpoints and emails
-you when one goes down, gets slow or recovers. Alerts are sent through
-[Molted Email](https://molted.email), so each incident is one thread and you
-can answer it. Reply `ack` to stop reminders, or `mute 2h` to silence a check.
+A small self-hosted endpoint monitor with a public status page. It checks
+your HTTP endpoints and emails you when one goes down, gets slow or recovers.
+Alerts are sent through [Molted Email](https://molted.email), so each
+incident is one thread and you can answer it. Reply `ack` to stop reminders,
+`mute 2h` to silence a check, or `publish` to post the incident to a status
+page your users can read and subscribe to.
 
 Your coding agent can set it up for you. You click one link in an email.
 
-> **Status:** early. `STATUS.md` lists what has been verified against
-> production Molted and what has not. Read it before you rely on this.
+> **Status:** early. The monitor and its alerts are verified against
+> production Molted. The public status page, publishing and email
+> subscribers are tested against a local fake of Molted only. `STATUS.md`
+> lists what has been verified and what has not. Read it before you rely on
+> this.
 
-![The status page with one check down, one slow and one up](docs/status-page.png)
+![The public status page with a logo, an open incident, 90 days of history per component and the subscribe box](docs/public-status-page.png)
+
+The page above is the public one, with sample data. The private page, for
+you alone, looks like this.
+
+![The private status page with one check down, one slow and one up](docs/status-page.png)
 
 ## What you get
 
@@ -19,14 +29,17 @@ Your coding agent can set it up for you. You click one link in an email.
 - One email thread per incident. It opens, escalates from slow to down,
   reminds you and closes with the total duration.
 - Reply commands in that thread: `ack`, `mute 2h`, `unmute`, `status`.
-- A status page and a JSON API on your own machine, with uptime and typical
-  response time per check, uptime over 30 and 90 days once there is that
-  much history, recent incidents, and a warning when a check has stopped
-  producing results.
-- Optional, and in progress: a public status page for your product, on its
-  own port, showing only the checks you mark as public. You post incidents
-  to it by replying `publish` to the alert email, or from the command line.
-  Email subscribers are not built yet.
+- A private status page and a JSON API on your own machine, with uptime and
+  typical response time per check, uptime over 30 and 90 days once there is
+  that much history, recent incidents, and a warning when a check has
+  stopped producing results.
+- A public status page for your product, on its own port. It shows only the
+  checks you mark as public, under the names you choose, with 90 days of
+  daily history, your logo and colour, and the incidents you post.
+- Incident posts written by you, never by the monitor. Reply `publish` to
+  the alert email, or use the command line.
+- Email subscribers with double opt-in. Each update you publish is emailed
+  to them after a short hold in which you can still take it back.
 - One Node process and one SQLite file. No dependencies to install, no build.
 
 ## Quickstart with an agent (60 seconds of your time)
@@ -44,6 +57,17 @@ The agent signs up for Molted with your address, writes the config and starts
 the monitor. Molted sends you one email. Open it and set a password. That
 makes the Molted account yours and lets the agent switch on the Free plan.
 A test alert arrives a moment later.
+
+For a public status page, add this to the prompt or send it afterwards:
+
+```text
+Also set up a public status page as AGENTS.md describes, for
+status.<your domain>. Ask me which checks are public and what to call them.
+```
+
+The agent asks you what is public, writes the config and stops at the steps
+that are yours. Those are the hostname in your Cloudflare account, a look at
+the page from outside, and your own first subscription.
 
 ## Quickstart by hand
 
@@ -112,18 +136,28 @@ docker compose up -d
 | `recoverAfter` | 2 | Good answers in a row before it is up again |
 | `remindEveryMinutes` | 360 | Reminder interval while an incident is open. Minimum 15, 0 for off |
 
+The seven from `intervalSeconds` to `remindEveryMinutes` can be set under
+`defaults` for every check, or on one check. An unknown field is an error.
+
+Everything under `public` belongs to the public status page and is described
+in "Public status page" below. Without a `public` section there is no public
+page and no second port.
+
+| Field | Default | Meaning |
+|---|---|---|
 | `public.title` | required in `public` | The name of the public status page. One line, at most 80 characters |
 | `public.description` | none | One line under the headline, at most 300 characters |
 | `public.url` | none | Your product's site, `http` or `https`. Shown as a link |
-| `public.liveStates` | `true` | Show what the monitor sees. `false` shows every component as operational |
+| `public.pageUrl` | none | The address of the status page itself, `http` or `https`. Email notices link to it |
+| `public.logo` | none | A local image file, relative to the config file. PNG, SVG, WebP or JPEG, at most 200 KB. Never a URL. See "Logo and colour" |
+| `public.accent` | none | A hex colour such as `#7c3aed`, used for a thin rule along the top and for the dot beside the title when there is no logo |
+| `public.liveStates` | `true` | Show what the monitor sees. `false` shows every component as operational until you post an incident, and hides the history |
 | `public.attribution` | `true` | The footer line "Open source status page by molted.email". `false` removes it |
-| `public.accent` | none | A hex colour such as `#7c3aed`, used for a dot and a thin rule |
-| `checks[].public.name` | required in the block | The component's name on the public page. A check without a `public` block is never shown there |
-| `checks[].public.group` | none | A heading to list the component under |
+| `public.subscribers.enabled` | `false` | Email subscribers. See "Email subscribers" for this and the other fields under `public.subscribers` |
+| `checks[].public.name` | required in the block | The component's name on the public page, at most 100 characters. A check without a `public` block is never shown there |
+| `checks[].public.group` | none | A heading to list the component under, at most 60 characters |
 
-The seven from `intervalSeconds` to `remindEveryMinutes` can be set under
-`defaults` for every check, or on one check. An unknown field is an error.
-The `public` rows only matter for the public status page, see below.
+`pinger.config.public.example.json` uses every one of them.
 
 **Secrets.** Write `${env:NAME}` in `url`, a header value or `body`, and put
 `NAME=value` in `.env`. A missing variable is an error that names it. The
@@ -139,62 +173,107 @@ Environment variables:
 | `PINGER_PORT` | `8377` | Port |
 | `PINGER_PUBLIC_HOST` | `127.0.0.1` | Bind address of the public status page. Read only when the config has a `public` section |
 | `PINGER_PUBLIC_PORT` | `8378` | Port of the public status page. It must differ from `PINGER_PORT` |
+| `PINGER_TRUST_PROXY` | none | Set to `1` only when the public page is reached through a proxy you run, such as the Cloudflare Tunnel. See "Email subscribers" |
 | `PINGER_CONFIG` | `./pinger.config.json` | Config file |
 | `PINGER_DATA_DIR` | `./data` | Database and Molted key |
 | `MOLTED_API_KEY` | none | Use an existing Molted workspace. `setup` then signs nothing up |
 | `MOLTED_USER_NAME` | part of the address before the `@` | Your full name, for the Molted account `setup` signs up. `--name` wins over it. Alerts are sent as `molted-pinger` either way |
 | `TUNNEL_TOKEN` | none | Only for the Docker tunnel profile |
+| `PINGER_PUBLISH_PORT`, `PINGER_PUBLIC_PUBLISH_PORT` | `8377`, `8378` | Docker only. The ports on the host that the two pages are published on |
 
 ## Public status page
 
 The page described so far is yours and sits behind a password. A second page
 can be shown to your users, for example on `status.example.com`. It shows
 your components, their state, 90 days of history and the incidents you post
-to it, and visitors can subscribe by email (off until you switch it on, see
-"Email subscribers" below). A logo is not built yet. Posting and
-subscribers have only been tested against the in-repo fake of Molted so
-far, not against production (`STATUS.md`).
+to it, and visitors can subscribe by email.
 
-Switch it on with a `public` section, and mark the checks that belong on it:
+**Run it somewhere other than what it reports on.** A status page on the
+same server, cluster or network as your product goes down with the product,
+at the one moment people look at it.
 
-```json
-{
-  "alertTo": "you@your-address.example",
-  "public": { "title": "Acme status", "url": "https://example.com/", "accent": "#7c3aed" },
-  "checks": [
-    { "id": "api-health", "name": "API health", "url": "https://api.example.com/health",
-      "public": { "name": "API", "group": "Platform" } },
-    { "id": "internal-queue", "name": "Queue depth", "url": "https://api.example.com/internal/queue" }
-  ]
-}
-```
+### Quickstart
 
-`pinger.config.public.example.json` is a full example. `npm start` then also
-serves `http://127.0.0.1:8378`.
+1. Add a `public` section to `pinger.config.json`, and a `public` block to
+   each check that belongs on the page.
 
-- **Only what you mark is shown.** A check without a `public` block never
-  appears. For the others the page shows the public name, the group, one of
-  operational, degraded, outage or unknown, 90 daily bars and an uptime
-  figure. Never a URL, an error, a response time, a header, your address or
-  anything about alerting. A test plants all of those and fails if one reaches the
-  page (`docs/design.md`, "The leak guard", says what it does not cover).
+   ```json
+   {
+     "alertTo": "you@your-address.example",
+     "public": { "title": "Acme status", "url": "https://example.com/", "accent": "#7c3aed" },
+     "checks": [
+       { "id": "api-health", "name": "API health", "url": "https://api.example.com/health",
+         "public": { "name": "API", "group": "Platform" } },
+       { "id": "internal-queue", "name": "Queue depth", "url": "https://api.example.com/internal/queue" }
+     ]
+   }
+   ```
+
+2. Check it with `node --env-file-if-exists=.env src/cli.ts check`, then
+   restart the monitor. `npm start` now also serves
+   `http://127.0.0.1:8378`. With Docker the same port is published on
+   `127.0.0.1` of the host.
+3. Look at `http://127.0.0.1:8378`. The same model is at `/api/status` as
+   JSON.
+4. Put it on a hostname. With the Docker tunnel, point the hostname at
+   `http://pinger:8378` (see "Expose it with a Cloudflare Tunnel").
+5. If you want them, switch on email subscribers (see "Email subscribers").
+
+`pinger.config.public.example.json` is a full example. `AGENTS.md` has the
+same path step by step, with what each command prints.
+
+### What the public page shows, and what it never shows
+
+It shows:
+
+- the title, the description and the link to your product, as you wrote
+  them, and your logo;
+- each component you marked, by its public name and group, as one of
+  operational, degraded, outage or unknown;
+- 90 daily bars per component and one uptime figure that says what it
+  covers, for example "99.95% uptime over 23 days of data, 2 days without
+  data";
+- the incidents you posted, with your words and the time of each update.
+  Open ones are at the top. Resolved ones stay for 14 days;
+- with subscribers on, a subscribe box, and a line when email notices are
+  still waiting to be sent.
+
+It never shows:
+
+- a check without a `public` block, in any form;
+- the URL of a check, its internal name or its `id`;
+- an error message, a status code, a response time or a time of day of a
+  result;
+- a header, a token or any value from `.env`. `${env:NAME}` is not filled in
+  anywhere under `public`;
+- your address, the alert emails, mutes, acks or anything else about
+  alerting;
+- the monitor's own incidents. An incident appears only when you post it;
+- a subscriber's address;
+- where the logo file lives on your disk.
+
+The public model is built field by field from an allowlist and is never a
+copy of the private report. A test plants one of everything private and
+fails if any of it reaches the page, its JSON, a header or an error
+(`docs/design.md`, "The leak guard", says what the test does not cover).
+
+How it behaves:
+
 - **The state is live.** A failing check shows as an outage on the public
   page as soon as the monitor sees it, before you have said anything. Set
   `public.liveStates` to `false` if you do not want that. Every component
-  then reads operational until you post an incident that names it.
+  then reads operational until you post an incident that names it, and the
+  history bars are hidden.
 - **Incidents are yours to post.** Nothing is ever posted automatically. A
   failing check emails you, and the page gets an incident only when you
-  reply `publish` or run `incident publish` (see "Posting incidents"
-  below). A recovery does not close your post either. The recovery email
-  reminds you that it is still open.
+  reply `publish` or run `incident publish`. A recovery does not close your
+  post either. The recovery email reminds you that it is still open.
 - **Unknown means unknown.** A component with no fresh result is shown as
   unknown, never as operational.
-- **90 days of history, one bar per day (UTC).** Green is a day with no
-  failed check, amber a day with slow answers, light red a day with a few
-  failures, red a day on which fewer than 95% of the checks passed. Hover or
-  tap a bar for the date, the percentage and the number of failures. The
-  uptime figure under the bars always says what it covers, for example
-  "99.95% uptime over 23 days of data, 2 days without data".
+- **One bar per day, in UTC.** Green is a day with no failed check, amber a
+  day with slow answers, light red a day with a few failures, red a day on
+  which fewer than 95% of the checks passed. Hover or tap a bar for the
+  date, the percentage and the number of failures.
 - **History starts on the day the monitor first ran.** Days before that, and
   days on which the monitor was off, are short grey bars that read "no
   data". They are never shown as up and never counted in the uptime figure.
@@ -204,21 +283,51 @@ serves `http://127.0.0.1:8378`.
   starts a new history. Remove a check and its history is kept until it is
   90 days old, so it is still there if the check comes back under the same
   `id`.
-- **Response times are not published.** The daily history on the public page
-  and in its JSON has no response time. `liveStates: false` hides the bars
-  and the figure along with the live state.
 - **No password.** The public page has none, on any address, because it has
-  nothing private to show. It is a separate listener with three routes: `/`,
-  `/api/status` and `/healthz`, and with subscribers on a fourth that takes
-  the subscribe form. The private page keeps its password rule.
+  nothing private to show. It is a separate listener with its own routes:
+  `/`, `/api/status` and `/healthz`, the logo's own path when there is a
+  logo, and with subscribers on the one route that takes the subscribe
+  form. The private page keeps its password rule.
 - **What you write is published.** `title`, `description`, `url`, the
   public names and the text of your posts are shown as written, escaped,
-  and never turned into links or markup. `${env:NAME}` is not filled in.
+  and never turned into links or markup.
 - No script, nothing loaded from another host, and it may be indexed by
   search engines.
 
-To put it on the internet with the Docker tunnel, point the hostname at
-`http://pinger:8378` (see below).
+### Logo and colour
+
+```json
+"public": {
+  "title": "Acme status",
+  "logo": "branding/logo.svg",
+  "accent": "#7c3aed"
+}
+```
+
+- `logo` is the path of an image file, relative to the config file. Put it
+  in the `branding` directory next to the config. With Docker it has to be
+  there, because `docker-compose.yml` mounts `./branding` beside the config
+  in the container. Files in `branding/` are gitignored, apart from the
+  example.
+- PNG, SVG, WebP or JPEG, at most 200 KB. The type is read from the content
+  of the file and has to match the ending of its name.
+- **Never a URL.** The page loads nothing from another host, and that
+  includes your logo.
+- A logo that is missing, too large, outside the config's directory or not
+  the image its name says stops the start with a config error that names
+  `public.logo`. You do not get a broken image on a live page.
+- It is shown 28 pixels high beside the title, with the title as its
+  alternative text. A PNG or SVG is also used as the favicon. Without a
+  logo the page shows a dot in the accent colour.
+- The file is read once at start and served from memory at a path that
+  contains a hash of its content, so browsers may keep it for a long time
+  and a new logo gets a new address. Restart the monitor after you replace
+  the file.
+- An SVG is served so that it cannot run script or load anything, even when
+  someone opens its address directly.
+- `accent` is a hex colour. It is used for a thin rule along the top of the
+  page, and for the dot when there is no logo.
+- `branding/example-logo.svg` is a placeholder for the example config.
 
 ### Posting incidents
 
@@ -257,15 +366,18 @@ reason is in the log (`reply_ignored`).
 see:
 
 ```text
-node src/cli.ts incident publish --check <id> [--check <id>] [--impact outage|degraded] [--title <text>] [--text <text>]
-node src/cli.ts incident update <post id> [--status investigating|identified|monitoring] --text <text>
-node src/cli.ts incident resolve <post id> [--text <text>]
-node src/cli.ts incident undo <post id>
-node src/cli.ts incident list [--json] [--all]
+node --env-file-if-exists=.env src/cli.ts incident publish --check <id> [--check <id>] [--impact outage|degraded] [--title <text>] [--text <text>]
+node --env-file-if-exists=.env src/cli.ts incident update <post id> [--status investigating|identified|monitoring] --text <text>
+node --env-file-if-exists=.env src/cli.ts incident resolve <post id> [--text <text>]
+node --env-file-if-exists=.env src/cli.ts incident undo <post id>
+node --env-file-if-exists=.env src/cli.ts incident list [--json] [--all]
 ```
 
+The commands read the config, so they need `.env` the same way the monitor
+does when the config has a `${env:NAME}` in it.
+
 `publish`, `update` and `resolve` print the post as JSON (its `id` is what
-`update` and `resolve` take) and exit 0. When nothing was posted they exit 1
+`update`, `resolve` and `undo` take) and exit 0. When nothing was posted they exit 1
 and the JSON has `ok: false`, an `error` code and a `message`. `--impact` can
 be left out when the check has an open monitor incident: the post then takes
 its impact from it and is linked to it, so `update` and `resolve` by reply
@@ -276,7 +388,8 @@ running container: `docker compose exec pinger node src/cli.ts incident list`.
 
 ### Email subscribers
 
-Off by default. Switch it on in the `public` section:
+Off by default, and not yet proven against production Molted (see "Limits"
+below). Switch it on in the `public` section:
 
 ```json
 "public": {
@@ -367,8 +480,13 @@ node src/cli.ts check [--json]                     run every check once, send no
 node src/cli.ts test-alert [--json]                send one test email
 node src/cli.ts incident publish|update|resolve|undo|list
                                                    post to the public status page, see "Posting incidents"
-npm start                                          run the monitor
+npm start                                          run the monitor, and the public page if the config has one
 ```
+
+Run them as `node --env-file-if-exists=.env src/cli.ts <command>` when you
+keep values in `.env`. `npm start` does that by itself. With subscribers
+switched on, `setup` also creates the subscriber list in Molted and `doctor`
+checks it.
 
 `setup` and `doctor` exit 0 when ready, 2 when a person has to do something
 and 1 on an error.
@@ -403,6 +521,9 @@ Reply to this email with one command on the first line.
 Incident a1b2c3. Sent by molted-pinger.
 ```
 
+An alert for a check that is on your public status page also lists
+`publish`, `update <text>`, `resolve` and `undo`.
+
 Reminders ("still down") and the recovery arrive as replies in the same
 thread.
 
@@ -416,7 +537,17 @@ Reply to any alert email. The command has to be the first line of your reply.
 | `mute 2h` | No emails for this check for 2 hours, a recovery included. `m`, `h` or `d`, at most 30 days |
 | `unmute` | Undo a mute |
 | `status` | An answer with the state of every check |
-| `publish`, `update <text>`, `resolve`, `undo` | Post the incident to the public status page, add to the post, close it, take the last one back. Only for a check with a `public` block. See "Posting incidents" |
+| `publish` | Post this incident to the public status page, with the sentence "We are investigating an issue with" and the component's name |
+| `publish <text>` | Post it with your text |
+| `update <text>` | Add an update to the post, with the status `identified` |
+| `update monitoring <text>` | Add an update with the status `monitoring`. `update investigating <text>` works the same way |
+| `resolve` or `resolve <text>` | Add the last update and close the post |
+| `undo` | Take back the newest update, or the whole post when it has only one |
+
+The last six work only for a check with a `public` block, and only when
+your mail passes DMARC. "Posting incidents" and "Security notes" have the
+details. With subscribers on, each of them is also emailed to your
+subscribers after the hold.
 
 Replies are read once a minute. A command gets a short confirmation in the
 thread. Anything else in a reply is ignored.
@@ -459,39 +590,79 @@ thread. Anything else in a reply is ignored.
 
 ### Expose it with a Cloudflare Tunnel
 
-Optional, Docker only. A tunnel makes the status page reachable from the
-internet without opening a port.
-
-**With a tunnel, `PINGER_PASSWORD` is the only gate.** Put
-[Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/policies/access/)
-in front of the hostname if you want a second one.
+Optional, Docker only. A tunnel makes a page reachable from the internet
+without opening a port. One tunnel can carry both pages, each on its own
+hostname.
 
 1. In the Cloudflare Zero Trust dashboard, open Networks, then Tunnels, and
    create a Cloudflared tunnel. It gives you a token.
-2. Add a public hostname to it with the service `http://pinger:8377`.
+2. Add a public hostname to it. Which page it shows depends on the service
+   you give it.
+
+   | Service | Page |
+   |---|---|
+   | `http://pinger:8378` | The public status page, for example on `status.example.com`. No password |
+   | `http://pinger:8377` | The private page, behind `PINGER_PASSWORD` |
+
 3. Put the token in `.env` as `TUNNEL_TOKEN=...`.
 4. Run `docker compose --profile tunnel up -d`.
 
-For the public status page, add a second public hostname (for example
-`status.example.com`) with the service `http://pinger:8378`. That port has no
-password and shows only what the config marks as public. With email
-subscribers on, also put `PINGER_TRUST_PROXY=1` in `.env` (see "Email
-subscribers"). Port 8377 is the
-private page: never point a hostname you call public at it.
+**A hostname you call public points at 8378, never at 8377.** After it is
+up, open the hostname from outside. You should see your status page and no
+password prompt. A password prompt means the hostname points at the private
+port.
+
+**For the private page, `PINGER_PASSWORD` is the only gate.** Put
+[Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/policies/access/)
+in front of that hostname if you want a second one.
+
+With email subscribers on, also put `PINGER_TRUST_PROXY=1` in `.env` (see
+"Email subscribers"). Set it only when port 8378 cannot be reached any
+other way than through the tunnel.
 
 Steps 1 and 2 happen in your Cloudflare account. Your agent can do them only
 if you gave it access to that account. Otherwise they are yours. The tunnel
 needs no host port, and plain `docker compose up -d` stays as it was.
 `doctor` does not check the tunnel. Open the hostname to see that it works.
 
+## Limits
+
+What is proven and what is not, as of the date in `STATUS.md`.
+
+- **The public page, publishing and subscribers are tested against a local
+  fake of Molted only.** No incident has been published by a real reply, no
+  real confirmation email was sent and no notice was delivered. A live run
+  against production Molted is the next step and will be recorded in
+  `STATUS.md`. Until then, treat subscribers as untested with real mail.
+- **The monitor and its alerts are verified against production**, with the
+  details in `STATUS.md`.
+- **The confirm page and the unsubscribe page are Molted's own.** They do
+  not carry your page's name, logo or colours and do not link back to it.
+- **Unsubscribing from a notice stops all mail from your Molted workspace to
+  that address**, not only status notices.
+- **Publishing by reply needs your mail to pass DMARC.** If it does not, the
+  command line is the way to post.
+- **One location, one process.** The states, the history and the uptime
+  figures are what this one monitor saw from where it runs. If it is off,
+  those days are "no data".
+- **A new Free Molted workspace is small.** 20 emails a day in its first
+  week, 50 in its second, then 100 a day and 40 an hour, shared by your
+  alerts, confirmation emails and notices. Enough for a few dozen
+  subscribers.
+- **Not run in Docker end to end.** The compose file is validated and the
+  image was built once. The tunnel container was never started by this
+  project.
+
 ## What this is not
 
 - **Not a hosted service.** It runs where you run it. If that machine is
   down, nothing alerts you. Run it somewhere other than the thing it watches.
 - **Not an uptime SLA tool.** One location, one process. Single results are
-  kept for a week and a daily summary for 90 days. The public status page
-  has incident posts and no subscribers yet. The uptime figures on the
-  pages are what this one monitor saw, nothing more.
+  kept for a week and a daily summary for 90 days. The uptime figures on
+  the pages are what this one monitor saw, nothing more.
+- **Not a full status page product.** No scheduled maintenance, no
+  per-component subscriptions, no RSS or webhooks, no themes beyond a logo
+  and one colour, one page per install.
 - **Not a pager.** It sends email, to one address. No SMS, no on-call
   rotation, no escalation to a second person.
 - **Not a general check runner.** HTTP and HTTPS only in v1. No TCP, DNS,
@@ -507,6 +678,7 @@ npm install          # typescript and @types/node, nothing else
 npm test             # node:test, no network, against the fake Molted server
 npm run typecheck
 node test/preview-public.ts > /tmp/pinger-public.html   # the public page with sample history and posts, to open in a browser
+node test/preview-public.ts --logo --subscribe > /tmp/pinger-public.html   # the same with the example logo and the subscribe box
 ```
 
 How to contribute is in `CONTRIBUTING.md`. Rules for contributors and agents are in `CLAUDE.md`. The design is in

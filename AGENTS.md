@@ -1,8 +1,10 @@
 # AGENTS.md
 
 You are a coding agent and a developer asked you to set up `molted-pinger`.
-This file is everything you need. Follow it top to bottom. The developer has
-exactly one job: click a link in one email.
+This file is everything you need. Follow it top to bottom. For the monitor
+itself the developer has exactly one job, which is to click a link in one
+email. A public status page is a second part with a few more steps that are
+theirs. It starts at "Set up a public status page".
 
 If you want to change the pinger's code instead, read `CLAUDE.md`.
 
@@ -12,6 +14,10 @@ A small monitor that checks HTTP endpoints and emails the developer through
 [Molted Email](https://molted.email) when one goes down, gets slow or
 recovers. Each incident is one email thread. The developer can reply `ack`,
 `mute 2h`, `unmute` or `status`.
+
+Optionally it also serves a public status page for the developer's product,
+on a second port, with incident posts, 90 days of history and email
+subscribers.
 
 ## Before you start
 
@@ -319,160 +325,661 @@ Finish with a short summary:
 - that their Molted account lives at https://molted.email/app and is on the
   Free plan.
 
-## Optional. A public status page
+## Set up a public status page
 
-Only if the developer asks for a page their own users can read. It shows
-components, their state and the incidents the developer posts. Email
-subscribers are a switch of their own, off by default (see "Email
-subscribers" below).
+Only if the developer asks for a page their own users can read, for example
+on `status.example.com`. It shows the components the developer chose, their
+state, 90 days of history and the incidents the developer posts. Visitors
+can subscribe by email if the developer switches that on.
+
+Do steps 1 to 4 above first. The public page is added to a monitor that
+already works. Then follow P1 to P9 in this order.
+
+What has been proven and what has not. The public page, publishing and
+subscribers are tested against a local fake of Molted only. No part of them
+has run against the real Molted service yet (`STATUS.md` has the current
+state). Tell the developer that before they switch subscribers on for real
+users. The private monitor and its alerts are verified against the real
+service.
+
+The developer has more than one job here. These steps are theirs and you
+stop at each of them.
+
+| Step | Why it is theirs |
+|---|---|
+| Deciding what is public (P1) | The page is a public statement by their company |
+| The hostname and the tunnel in Cloudflare (P5) | It happens in their Cloudflare account |
+| Opening the hostname from outside (P6) | You cannot see their network from the inside |
+| The first subscription and its confirm link (P7) | The link goes to an inbox you cannot read |
+| Every incident post (P8) | The words are theirs |
+
+### P1. What the developer decides, and what you may decide
+
+Ask the developer these questions before you write anything. Do not guess
+any of them.
+
+1. **Which checks are public, and what is each one called?** A check is
+   shown only if it has a `public` block. The public name is what visitors
+   read, so it is a product word such as "API" or "Dashboard", not an
+   internal name. Everything else stays private.
+2. **Are the components grouped?** A group is a heading such as "Platform".
+   It is optional.
+3. **What is the page called?** For example "Acme status".
+4. **Should a failing check show on the page by itself?** With `liveStates`
+   on, which is the default, a failing check shows as an outage on the public
+   page as soon as the monitor sees it, before anyone has published
+   anything. With `"liveStates": false` every component reads operational
+   until the developer posts an incident that names it, and the page shows
+   no history bars. Say both halves and let them choose.
+5. **Should visitors be able to subscribe by email?** Off by default. It
+   emails strangers on the developer's behalf, so it is their decision.
+   Read them the four points under P3 first.
+6. **Where does the page run, and under which hostname?** The page must not
+   run on the infrastructure it reports on. If the pinger runs on the same
+   server, cluster or network as the product, the status page goes down
+   together with the product, at the one moment people look at it. Say this
+   plainly and ask for a machine somewhere else. If the developer keeps it
+   on the same machine anyway, that is their call. Write it into your final
+   summary.
+7. **Is there a logo, a brand colour and a link to the product?** All
+   optional. Ask for the logo as a file. A URL does not work.
+
+You may decide these yourself and say what you chose.
+
+- The `id` of a check. It is never shown publicly.
+- Whether to add a `description`. Propose one line and let them change it.
+- The order of the checks in the file, which is the order on the page.
+- To leave out `accent` and `logo` when the developer has no preference.
+  The page then shows a plain dot beside the title.
+
+Never decide these yourself.
+
+- Which checks are public, their public names, and the title.
+- Switching subscribers on, and any of the numbers under
+  `public.subscribers`.
+- The text of an incident post.
+
+### P2. Write the public section
 
 Add a `public` section to `pinger.config.json` and a `public` block to each
-check that belongs on the page. `pinger.config.public.example.json` shows
-all of it.
+check the developer named. `pinger.config.public.example.json` is a complete
+example with every field.
 
 ```json
 {
-  "public": { "title": "Acme status", "url": "https://example.com/" },
+  "alertTo": "DEVELOPER_ADDRESS",
+  "public": {
+    "title": "Acme status",
+    "description": "Live state of the Acme website and API.",
+    "url": "https://example.com/",
+    "accent": "#7c3aed"
+  },
   "checks": [
+    { "id": "website", "name": "Website", "url": "https://example.com/",
+      "public": { "name": "Website" } },
     { "id": "api-health", "name": "API health", "url": "https://api.example.com/health",
-      "public": { "name": "API", "group": "Platform" } }
+      "public": { "name": "API", "group": "Platform" } },
+    { "id": "internal-queue", "name": "Queue depth", "url": "https://api.example.com/internal/queue" }
   ]
 }
 ```
 
-- Ask the developer which checks are public and what to call them. Never
-  decide that yourself. A check without a `public` block is never shown.
-- `public.title` is required. Optional: `description`, `url` (the product's
-  site), `pageUrl` (the address of the status page itself), `accent` (a hex colour such as `#7c3aed`), `liveStates` and
-  `attribution` (both `true` by default).
-- Everything in the `public` section and in a `public` block is shown to
-  anyone. Do not put anything internal there. `${env:NAME}` is not filled in.
-- With `liveStates` on, a failing check shows as an outage on the public
-  page at once. Say so, and offer `"liveStates": false` if the developer
-  wants the page to stay quiet.
+In this example the website and the API are public. The queue check has no
+`public` block, so it never appears.
 
-After a restart the page is at `http://127.0.0.1:8378` (`PINGER_PUBLIC_HOST`,
-`PINGER_PUBLIC_PORT`). It has no password. Verify it:
+| Field | Required | Meaning |
+|---|---|---|
+| `public.title` | yes | The name of the page. One line, at most 80 characters |
+| `public.description` | no | One line under the headline, at most 300 characters |
+| `public.url` | no | The product's own site, `http` or `https`. Shown as a link |
+| `public.pageUrl` | no, but set it with subscribers | The address of the status page itself. Email notices link to it |
+| `public.accent` | no | A hex colour such as `#7c3aed`. A thin rule along the top, and the dot beside the title |
+| `public.logo` | no | A local image file, see below |
+| `public.liveStates` | no, default `true` | See question 4 in P1 |
+| `public.attribution` | no, default `true` | The footer line "Open source status page by molted.email". `false` removes it |
+| `public.subscribers` | no | See P3 |
+| `checks[].public.name` | yes, in the block | The component's public name, at most 100 characters |
+| `checks[].public.group` | no | A heading to list it under, at most 60 characters |
+
+Rules that the config enforces, each with an error that names the field.
+
+- A `public` section needs at least one check with a `public` block.
+- A check's `public` block needs the `public` section.
+- A public name is unique within its group.
+- An unknown field is an error.
+- `${env:NAME}` is not filled in anywhere under `public`. Everything there is
+  shown to anyone as written, so nothing internal belongs there.
+
+**The logo.** `public.logo` is the path of an image file, relative to the
+directory of the config file. It is never a URL, because the page loads
+nothing from another host.
+
+- Put the file in the `branding` directory next to the config and write
+  `"logo": "branding/logo.svg"`. With plain Node any place inside the
+  config's directory works. With Docker it has to be `branding/`, because
+  that is the one directory the compose file mounts beside the config.
+- PNG, SVG, WebP or JPEG, at most 200 KB. The name has to end in `.png`,
+  `.svg`, `.webp`, `.jpg` or `.jpeg` and the content has to match it.
+- It is shown 28 pixels high beside the title, in place of the dot. A PNG or
+  SVG is also the page's favicon.
+- The file is read once when the monitor starts. After you replace it,
+  restart the monitor.
+- Ask the developer for the file. Do not draw one, and do not download one
+  from their website on your own.
+- `branding/example-logo.svg` is a placeholder for the example config. Do
+  not put it on a real page.
+
+Check your work. This loads the config, reads the logo and runs every check
+once. It sends nothing.
 
 ```bash
+node --env-file-if-exists=.env src/cli.ts check --json
+# Docker
+docker compose run --rm pinger check --json
+```
+
+Exit code 0 and a `results` list mean the config is valid. A config error
+exits 1 and looks like this.
+
+```json
+{
+  "error": "config_invalid",
+  "message": "public.logo names a file that does not exist"
+}
+```
+
+### P3. Subscribers, only if the developer said yes in P1
+
+Read these four points to the developer first, in these words or close to
+them. Go on only if they still want it.
+
+- Every update they publish is emailed to everyone who confirmed a
+  subscription. An email that has left cannot be taken back.
+- The confirm page and the unsubscribe page are Molted's own pages. They do
+  not carry the name or the colours of the status page.
+- Someone who unsubscribes from a notice gets no mail at all from this
+  Molted workspace any more, not only no status notices. Only a person can
+  undo that, in the Molted app. If the developer sends other mail from the
+  same workspace, recommend a workspace of its own for the status page.
+- A new Free workspace is small. P7 has the numbers.
+
+Then add two things to the `public` section. `pageUrl` is the real address
+the page will have (from question 6 in P1).
+
+```json
+"public": {
+  "title": "Acme status",
+  "pageUrl": "https://status.example.com/",
+  "subscribers": { "enabled": true }
+}
+```
+
+Run `check --json` again, and then `setup` again with the same command as in
+step 1. It is safe to re-run.
+
+```bash
+node --env-file-if-exists=.env src/cli.ts setup --email DEVELOPER_ADDRESS
+# Docker
+docker compose run --rm pinger setup --email DEVELOPER_ADDRESS
+```
+
+`setup` now creates four things in the developer's Molted workspace. A list
+with double opt-in that holds the subscribers, a confirmation email
+template, a journey that sends that email when someone subscribes, and the
+journey's activation. Exit code 0 and a `subscribers` step with the status
+`done` mean all four exist.
+
+```json
+{
+  "ready": true,
+  "steps": [
+    { "id": "credentials", "status": "done", "owner": "agent", "why": "Using the key stored in the data directory." },
+    { "id": "plan", "status": "done", "owner": "agent", "why": "Molted says this workspace is ready to send." },
+    {
+      "id": "subscribers",
+      "status": "done",
+      "owner": "agent",
+      "why": "The list \"Acme status updates\" requires double opt-in, and an active journey sends the confirmation email. Created the list, the confirmation template, the journey, the journey step that sends the confirmation, the activation of the journey."
+    },
+    { "id": "test_alert", "status": "done", "owner": "agent", "why": "The test alert to dana@acme.dev was already sent by an earlier run." }
+  ],
+  "next": null
+}
+```
+
+Read the output, not only the exit code.
+
+- **No `subscribers` step at all, and exit code 0.** `setup` could not load
+  the config, so it skipped subscribers without saying so. Run
+  `check --json`, fix what it reports and run `setup` again. A common cause
+  is a `${env:NAME}` value that is missing from `.env`.
+- **A `subscribers` step with the status `error`, and exit code 1.** Read its
+  `do`. `"ready"` can still be `true` in that case, because it only says
+  that the workspace can send. Go by the exit code and by `next`.
+
+```json
+{
+  "id": "subscribers",
+  "status": "error",
+  "owner": "agent",
+  "why": "A list named \"Acme status updates\" already exists in this Molted workspace and does not require double opt-in. The status page never uses a list without it.",
+  "do": "Choose another name with public.subscribers.listName in pinger.config.json, then run setup again."
+}
+```
+
+If the step says Molted holds the confirmation template for approval, that
+is the developer's step. Ask them to approve the template in the Molted app
+and run `setup` again.
+
+`doctor` checks the same four things once the monitor has started (P4). With
+subscribers on it has these steps on top of the ones in step 4.
+
+| Step | `done` means |
+|---|---|
+| `subscriber_list` | The list exists with double opt-in. The sentence also says how many people confirmed and how many have not yet |
+| `subscriber_template` | The confirmation template is published |
+| `subscriber_journey` | A journey sends the confirmation when someone subscribes to that list |
+| `subscriber_journey_active` | That journey is active |
+| `notices` | No email notice is stuck. A `warning` says how many wait and why. They go out on their own |
+| `subscribe_box` | How many uses of the subscribe box reached Molted today. A `warning` means visitors were turned away by a limit |
+
+An `error` on any `subscriber_...` step means nobody can confirm a
+subscription. Run `setup` again. A single step named `subscribers` with the
+status `error` means `setup` has not created the four things yet.
+
+The report also has the counts, and never an address.
+
+```json
+"subscribers": {
+  "active": 1,
+  "pending": 0,
+  "notices": { "waiting": 0, "updates": 0, "reason": "idle", "until": null, "sentThisHour": 0, "sentToday": 0,
+    "perHour": 20, "perDay": 50, "confirmationsToday": 1, "confirmationsRefusedToday": 0,
+    "why": "No notice is waiting. 0 of 50 sent today." }
+}
+```
+
+### P4. Start it, and the two ports
+
+The config is read at start, so restart the monitor after every change to
+`pinger.config.json`, to `.env` or to the logo file.
+
+```bash
+# Plain Node. Stop the running process, then
+npm start
+# Docker. Recreate the container, so it sees the new file
+docker compose up -d --force-recreate pinger
+```
+
+There are now two listeners, and they never share a route.
+
+| | Private page | Public page |
+|---|---|---|
+| Port | 8377 (`PINGER_PORT`) | 8378 (`PINGER_PUBLIC_PORT`) |
+| Shows | Every check with its URL, errors, response times and the alerting state | Only what the config marks as public |
+| Password | `PINGER_PASSWORD`, required on any address but loopback | None, on any address |
+| Meant for | The developer | Anyone |
+
+Both bind to `127.0.0.1` with plain Node (`PINGER_HOST`,
+`PINGER_PUBLIC_HOST`). With Docker both are published on `127.0.0.1` of the
+host. The log line `public_started` on stderr confirms the public listener.
+
+```json
+{"at":"2026-12-01T17:59:49.699Z","event":"public_started","url":"http://127.0.0.1:8378","components":2,"logo":"yes","subscribers":"on"}
+```
+
+`"subscribers":"on, waiting for setup"` means the config switches
+subscribers on and `setup` has not run since. Run it (P3) and restart.
+
+Verify on the machine itself.
+
+```bash
+curl -s http://127.0.0.1:8378/healthz
 curl -s http://127.0.0.1:8378/api/status
 ```
 
-The answer has `overall`, `groups` and an `incidents` list that is empty
-until someone posts, and names only the public components. A component reads `unknown` until its first
-result is in. Each component has a `history` of 90 days. On a new install
-every day but today is `no_data` and that is correct: history starts on the
-day the monitor first ran, and a check's history follows its `id`, so do not
-rename an `id` without telling the developer that the history starts over.
-With Docker the same port is published on `127.0.0.1:8378` of
-the host. To put it on the internet, add a hostname to the tunnel below with
-the service `http://pinger:8378`. Never use 8377 for a public hostname: that
-is the private page.
+The first answers `{"ok":true}`. The second is the whole public model. Its
+top level looks like this, with 90 entries in each `history`.
 
-### Posting an incident to the public page
+```json
+{
+  "generatedAt": "2026-12-01T17:59:52.395Z",
+  "page": { "title": "Acme status", "description": null, "url": "https://example.com/", "accent": "#7c3aed", "attribution": true, "logo": "/logo-f579043bcc2b6cca.svg" },
+  "overall": { "state": "operational", "text": "All systems operational" },
+  "groups": [
+    { "name": null, "components": [
+      { "name": "Website", "state": "operational",
+        "history": [ { "day": "2026-12-01", "state": "operational", "uptime": 100, "failures": 0, "partial": true } ],
+        "uptime": { "percent": 100, "days": 1, "daysWithoutData": 0 } }
+    ] }
+  ],
+  "incidents": [],
+  "subscribe": true,
+  "notices": null
+}
+```
 
-Nothing is ever posted automatically, and you do not post on your own
-either. An incident post is a public statement by the developer's company.
-Post only when the developer asked you to, with the words they gave you or
-approved. A failing check is not a request to post.
+What to look for.
+
+- `groups` names exactly the components the developer chose, by their
+  public names, and nothing else.
+- A component reads `unknown` until its first result is in. Wait one check
+  interval and ask again.
+- On a new install every day but today is `no_data`. That is correct.
+  History starts on the day the monitor first ran. It belongs to the check's
+  `id`, so do not rename an `id` without telling the developer that the
+  history starts over.
+- `page.logo` is a path on this listener when there is a logo, and `null`
+  otherwise.
+- `subscribe` is `true` only when subscribers are on and `setup` has run.
+- `incidents` is empty until the developer posts.
+
+Then run `doctor` as in step 4. It must exit 0.
+
+### P5. Put it on a domain with the Cloudflare Tunnel
+
+Docker only. The tunnel makes the public page reachable from the internet
+without opening a port on the machine. If the developer runs plain Node or
+uses another reverse proxy, the rule is the same. The public hostname
+forwards to port 8378 and to nothing else. Setting up that proxy is theirs.
+
+Steps 1 and 2 happen in the developer's Cloudflare account. You can do them
+only if the developer gave you access to that account (an API token or a
+Cloudflare tool). If not, they are the developer's steps. Stop, give them
+this list and wait.
+
+1. In the Cloudflare Zero Trust dashboard, open Networks, then Tunnels, and
+   create a tunnel of the type Cloudflared. It gives a token.
+2. Add a public hostname to that tunnel. The hostname is the one from P1,
+   for example `status.example.com`. The service is `http://pinger:8378`.
+3. Put the token in `.env` as `TUNNEL_TOKEN=...`. If the developer has it,
+   ask them to put it there themselves. Never print it.
+4. With subscribers on, also put `PINGER_TRUST_PROXY=1` in `.env`. See
+   below for when and why.
+5. Start with the profile.
 
 ```bash
-# Plain Node (Docker: docker compose exec pinger node src/cli.ts incident ...)
-node src/cli.ts incident publish --check api-health --impact outage --text "Requests to the API are failing. We are looking into it."
-node src/cli.ts incident update POST_ID --status monitoring --text "A fix is out and we are watching it."
-node src/cli.ts incident resolve POST_ID --text "A bad deploy was rolled back."
-node src/cli.ts incident undo POST_ID
-node src/cli.ts incident list --json
+docker compose --profile tunnel up -d --force-recreate
+```
+
+Without `TUNNEL_TOKEN` this fails with a message that says so and the
+tunnel does not start.
+
+**The hostname points at the public port, 8378.** Port 8377 is the private
+page. A public hostname that points at 8377 shows a password prompt to the
+developer's users, and puts the private page one password away from the
+internet. If the developer also wants the private page reachable from
+outside, that is a second hostname with the service `http://pinger:8377`.
+`PINGER_PASSWORD` is then its only gate, so recommend Cloudflare Access in
+front of that second hostname.
+
+**`PINGER_TRUST_PROXY=1` is set only behind the tunnel.** The subscribe box
+allows each visitor 5 tries an hour. Behind the tunnel every request
+arrives from the tunnel's own address, so without the variable all visitors
+together share those 5 tries. With it the pinger tells visitors apart by
+the address Cloudflare reports in a header. Never set it when port 8378 can
+be reached without the tunnel, because anyone could then write that header
+themselves and the limit would stop nothing. It only matters with
+subscribers on.
+
+### P6. Verify from outside
+
+`doctor` does not check the tunnel, and a request from the machine itself
+proves nothing about the internet. Use the real hostname. If you cannot
+reach the internet from where you run, this step is the developer's. Give
+them the three checks.
+
+```bash
+curl -s https://status.example.com/healthz
+curl -s -o /dev/null -w '%{http_code}\n' https://status.example.com/
+curl -s https://status.example.com/api/status
+```
+
+1. The first answers `{"ok":true}`. Both pages answer that, so it only
+   proves that the tunnel reaches the pinger.
+2. The second prints `200`. If it prints `401`, the hostname points at the
+   private port. Stop and have the service changed to `http://pinger:8378`
+   in Cloudflare.
+3. The third has `page`, `overall` and `groups` at its top level. It must
+   not have `checks` or `alerting`. Those two belong to the private page.
+   If you see them, the private page is on the internet without a password.
+   Stop the tunnel with `docker compose stop cloudflared` and tell the
+   developer at once.
+
+Then ask the developer to open the hostname in a browser. They should see
+the title, the components by their public names and no password prompt. Do
+not report the page as live until you or they have seen it from outside.
+
+### P7. The first subscriber
+
+Only with subscribers on. The developer does this with an address of their
+own. Do not subscribe any address yourself, and never an address that is
+not the developer's.
+
+What the developer does and sees.
+
+1. They open the status page and enter their address in the box under
+   "Subscribe".
+2. The page answers "Check your inbox." and says the link is valid for two
+   days. It gives that same answer for every address, whatever its state,
+   so it never tells anyone whether an address is subscribed.
+3. An email arrives with the subject "Confirm your subscription to" and the
+   page title. It comes from the Molted address of their workspace.
+4. The link in it opens a page with one button. That page is Molted's own.
+   It does not look like the status page and does not link back to it.
+   Only pressing the button subscribes them.
+
+Then run `doctor` again. The `subscriber_list` step should read "1
+confirmed, 0 waiting to confirm". If it reads "0 confirmed, 1 waiting", the
+email arrived or is on its way and the button was not pressed. If both are
+0 after a few minutes, look at the `subscribe_box` step and at the log.
+
+No part of this step has been seen working against the real Molted service
+yet. If the email does not arrive or the button fails, say so to the
+developer as it is, and point them at the issues of the molted-pinger
+repository.
+
+The limits of a new Free workspace, in numbers. Tell the developer.
+
+| | Emails the whole workspace may send |
+|---|---|
+| First week | 20 a day |
+| Second week | 50 a day |
+| After that | 100 a day, 40 an hour, 3,000 a month |
+
+- Alerts to the developer, confirmation emails and notices to subscribers
+  all come out of that one allowance.
+- The pinger keeps subscriber mail inside budgets of its own, so alerts
+  keep room. The defaults are 10 confirmation emails and 50 notices a day,
+  5 and 20 an hour.
+- In the first two weeks the default notice budget is larger than the whole
+  allowance. Propose `"noticesPerDay": 5` for the first week and `25` for
+  the second, and set it only when the developer agrees. Otherwise their
+  own notices can use up the day and a later alert waits until midnight
+  UTC.
+- That is enough for a few dozen subscribers. With 300 subscribers one
+  update takes six days to reach everyone at 50 a day. A list of that size
+  needs a paid Molted plan and higher budgets.
+- The subscribe box takes one try per address a day and 5 per visitor an
+  hour. A visitor turned away by a limit still sees "Check your inbox" and
+  gets no email.
+- An address that never confirms stays pending for up to a week and cannot
+  ask for a second email in that time.
+
+| Field under `public.subscribers` | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | The switch |
+| `listName` | the title plus " updates" | The name of the list in Molted |
+| `holdSeconds` | 120 | How long a published update waits before its emails leave. 0 to 3600 |
+| `noticesPerHour`, `noticesPerDay` | 20, 50 | Notices per UTC hour and day |
+| `confirmationsPerHour`, `confirmationsPerDay` | 5, 10 | Uses of the subscribe box that may reach Molted |
+
+Never raise a budget on your own. Never put an address on the list
+yourself.
+
+### P8. Publishing an incident
+
+Nothing is ever posted automatically, and you do not post on your own
+either. A failing check emails the developer privately. The public page
+gets an incident only when the developer publishes one, and a recovery does
+not close it. A post is a public statement by the developer's company. Post
+only when the developer asked you to, with the words they gave you or
+approved. A failing check is not a request to post.
+
+**By reply, for the developer.** They answer the alert email of an incident
+whose check has a `public` block. The command is the first line of the
+reply.
+
+| Reply | Effect |
+|---|---|
+| `publish` | Posts the incident with the sentence "We are investigating an issue with API." |
+| `publish <text>` | Posts it with their text |
+| `update <text>` | Adds an update with the status `identified` |
+| `update monitoring <text>` | Adds an update with the status `monitoring`. `update investigating <text>` works the same way |
+| `resolve` or `resolve <text>` | Adds the last update and closes the post. Without text it says "This incident is resolved." |
+| `undo` | Takes back the newest update, or the whole post when it has only one. Undoing a `resolve` opens the post again |
+
+- The text is the rest of that one line, at most 500 characters. Nothing
+  from later lines or from the quoted email is posted.
+- Replies are read once a minute. Each publishing reply is answered in the
+  thread with exactly what was posted, or with the reason nothing was.
+- **Publishing by reply needs the developer's mail to pass DMARC.** A
+  forged `publish` would deface a public page, so Molted has to report a
+  DMARC pass for the reply. If a `publish` reply gets no answer within two
+  minutes while `ack` works, that is the likely reason. The log line
+  `reply_ignored` says why. The command line below is the fallback and
+  always works.
+
+**The hold before notices leave.** With subscribers on, the emails for an
+update leave `holdSeconds` after it is published, 2 minutes by default. The
+answer to every `publish`, `update` and `resolve` says when they leave and
+to how many people. `undo` inside that time removes the update and nobody
+is emailed. After that `undo` still removes it from the page, and the
+emails are out. Because replies are read once a minute, a developer who
+publishes by reply and wants a real chance to undo should raise
+`holdSeconds`, for example to 300. Without subscribers nobody is emailed
+about a post.
+
+**From the command line, for you.** These need no Molted key and no
+restart. They write to the database the running monitor reads, and the page
+shows the post within a few seconds.
+
+```bash
+# Plain Node
+node --env-file-if-exists=.env src/cli.ts incident publish --check api-health --impact outage --text "Requests to the API are failing. We are looking into it."
+node --env-file-if-exists=.env src/cli.ts incident update POST_ID --status monitoring --text "A fix is out and we are watching it."
+node --env-file-if-exists=.env src/cli.ts incident resolve POST_ID --text "A bad deploy was rolled back."
+node --env-file-if-exists=.env src/cli.ts incident undo POST_ID
+node --env-file-if-exists=.env src/cli.ts incident list --json
+# Docker, in the running container
+docker compose exec pinger node src/cli.ts incident list --json
+```
+
+`publish`, `update` and `resolve` print the post. Keep `post.id`. `update`,
+`resolve` and `undo` take it as their first argument, and
+`incident list --json` shows it again.
+
+```json
+{
+  "ok": true,
+  "post": {
+    "id": "d0e9dbab0d87",
+    "title": "Outage affecting API",
+    "impact": "outage",
+    "components": ["API"],
+    "status": "investigating",
+    "open": true,
+    "monitorIncident": false,
+    "createdAt": "2026-12-01T17:59:53.008Z",
+    "resolvedAt": null,
+    "updates": [
+      { "id": "bfe4848b33b98ac7", "status": "investigating", "text": "Requests to the API are failing. We are looking into it.", "at": "2026-12-01T17:59:53.008Z", "by": "cli" }
+    ]
+  },
+  "notices": "Subscribers get this by email in 2 minutes, at about 2026-12-01 18:01 UTC. The list has 1 confirmed subscriber. Run incident undo with the post id before then to take it back and send nothing."
+}
+```
+
+`notices` is there only with subscribers on. The number of subscribers in
+it is read from Molted every ten minutes, so it can be that far behind.
+`incident undo` prints what it removed.
+
+```json
+{
+  "ok": true,
+  "removed": { "post": "d0e9dbab0d87", "title": "Outage affecting API", "status": "monitoring", "text": "A fix is out and we are watching it.", "wholePost": false, "reopened": false },
+  "notices": { "sent": 0, "cancelled": 0, "message": "No email was sent to subscribers." }
+}
 ```
 
 - `--check` takes the check's `id` from the config and can be given more
   than once. The check must have a `public` block. The page shows its
   public name, never the id.
-- `--impact` is `outage` or `degraded`. Leave it out only when the check has
-  an open monitor incident: the post takes its impact from that.
-- `publish` prints JSON with `post.id`. Keep it: `update` and `resolve` take
-  it as their first argument. `incident list --json` shows it again.
-- `--status` is `investigating`, `identified` (the default) or `monitoring`.
-  An update needs `--text`. `resolve` does not.
-- Text is one line of at most 500 characters and a title at most 120. It is
-  shown as plain text. Links and markup are not rendered.
-- Exit code 0 means it was posted. Exit code 1 means nothing was posted, and
-  the JSON says why in `error` and `message` (`check_not_public`,
-  `impact_required`, `already_open`, `not_found`, `already_resolved`,
-  `text_required`, `text_too_long`, `no_public_section`).
-- The commands need no Molted key and no restart. The page shows the post
-  within a few seconds. Check with
-  `curl -s http://127.0.0.1:8378/api/status`.
-- A post is not edited afterwards. `incident undo POST_ID` takes back its
-  newest update, or the whole post when it has only one. With subscribers
-  on, emails that already went out cannot be recalled, so read the text
-  back to the developer before you run `publish`.
+- `--impact` is `outage` or `degraded`. Leave it out only when the check
+  has an open monitor incident. The post then takes its impact from that
+  and is linked to it, so the developer can `update` and `resolve` it by
+  reply too.
+- `--status` is `investigating`, `identified` (the default) or
+  `monitoring`. An update needs `--text`. `resolve` does not.
+- `--title` is optional, at most 120 characters. Text is one line of at
+  most 500 characters. Both are shown as plain text. Links and markup are
+  not rendered.
+- Exit code 0 means it was posted. Exit code 1 means nothing was posted,
+  and the JSON says why.
 
-Tell the developer:
+```json
+{
+  "ok": false,
+  "error": "impact_required",
+  "message": "Say how bad it is with --impact outage or --impact degraded. There is no open monitor incident to take it from."
+}
+```
 
-- that they can post from their inbox instead. Replying `publish` to an
-  alert email posts that incident, `update <text>` adds to it and `resolve`
-  closes it. The text is the rest of that first line. Each reply is answered
-  with exactly what was posted;
-- that publishing by reply only works when their mail passes DMARC at
-  Molted. If a `publish` reply gets no answer within two minutes, that is
-  the likely reason, and the command line still works;
-- that a recovery does not close a post. The recovery email reminds them,
-  and the post stays open until they reply `resolve` or you run
-  `incident resolve`;
-- that nobody is emailed about a post unless email subscribers are switched
-  on (next section).
+The `error` codes are `usage`, `config_invalid`, `no_public_section`,
+`check_required`, `unknown_check`, `check_not_public`, `impact_required`,
+`bad_impact`, `title_too_long`, `text_too_long`, `text_required`,
+`bad_status`, `already_open`, `id_required`, `not_found` and
+`already_resolved`. The `message` beside it says what to do.
 
-### Email subscribers
+With subscribers on, read the text back to the developer before you run
+`publish`, `update` or `resolve`. After the hold the emails cannot be
+recalled.
 
-Only if the developer asks for it. It emails strangers on the developer's
-behalf, so it is their decision, not yours.
+### P9. Tell the developer
 
-1. Add to the `public` section: `"pageUrl": "https://status.example.com/"`
-   (the real address of the page, ask for it) and
-   `"subscribers": { "enabled": true }`.
-2. Run `setup` again with the same command as in step 1. It adds a
-   `subscribers` step. `done` means it created a list with double opt-in, a
-   confirmation template and an active journey in the developer's Molted
-   workspace. Re-running is safe.
-3. Restart the monitor and run `doctor`. The steps `subscriber_list`,
-   `subscriber_template`, `subscriber_journey` and
-   `subscriber_journey_active` must be `done`. An error on a journey step
-   means nobody can confirm a subscription. Run `setup` again.
-4. Behind the Cloudflare Tunnel, set `PINGER_TRUST_PROXY=1` in `.env`.
-   Never set it when the public port is reachable without the tunnel.
-5. Verify: `curl -s http://127.0.0.1:8378/api/status` has
-   `"subscribe": true`, and the page has a subscribe box. Do not subscribe
-   an address that is not the developer's own to test it.
+Finish with a short summary. Say each of these.
 
-Tell the developer, in these words or close to them:
+- The address of the public page, and which components are on it under
+  which names. Name the checks that are not public too, so they see the
+  difference.
+- Where the pinger runs, and whether that is apart from the product. If it
+  runs on the same infrastructure, say again that the page will go down
+  with the product.
+- Whether `liveStates` is on. If it is, a failing check shows as an outage
+  on the page before they have published anything.
+- That nothing is posted automatically. They publish by replying `publish`
+  to an alert email, add to it with `update <text>`, close it with
+  `resolve` and take the last one back with `undo`. A recovery does not
+  close a post. The recovery email reminds them.
+- That publishing by reply needs their mail to pass DMARC, and that you can
+  post from the command line for them if their replies get no answer.
+- With subscribers on, that each update is emailed after the hold (say the
+  number), that `undo` inside the hold stops the emails, the Free plan
+  numbers from P7, that the confirm and unsubscribe pages are Molted's own,
+  and that unsubscribing from a notice stops all mail from that workspace
+  to that address.
+- What you verified and what you did not. Say plainly which of P6 and P7
+  you or they saw working, and that the public page and subscribers have
+  not been proven against the real Molted service yet.
+- The private page is still at port 8377 behind its password, and is not
+  on the public hostname.
 
-- A visitor subscribes on the page and has to confirm by email. The confirm
-  page and the unsubscribe page are Molted's own and do not look like the
-  status page.
-- Every update they publish is emailed to confirmed subscribers two minutes
-  later. Replying `undo` in that time, or `incident undo POST_ID`, takes it
-  back and nobody is emailed. After that the emails are out.
-- Someone who unsubscribes from a notice gets no mail at all from this
-  Molted workspace any more. Only a person can undo that, in the Molted app.
-- Subscriber mail uses the same Molted allowance as their own alerts. A new
-  Free workspace can send 20 emails a day in its first week, 50 in its
-  second and 100 after that. The defaults send at most 10 confirmation
-  emails and 50 notices a day, which is enough for a few dozen subscribers.
-  With a few hundred, one update takes days to reach everyone and they need
-  a paid Molted plan and higher budgets under `public.subscribers`.
-- In the first two weeks of a Free workspace, set `noticesPerDay` to 5 and
-  then 25, or their own notices can hold back a later alert of the same day.
-- `doctor` and the page say how many notices are waiting and why.
+## Optional. Expose the private page with a Cloudflare Tunnel
 
-Never raise a budget on your own. Never put an address on the list yourself.
+Only if the developer asks for the private status page to be reachable from
+outside the machine. Docker only. For the public status page see P5 above.
 
-## Optional. Expose it with a Cloudflare Tunnel
-
-Only if the developer asks for the status page to be reachable from outside
-the machine. Docker only.
-
-**This puts the status page on the internet. `PINGER_PASSWORD` is then the
+**This puts the private page on the internet. `PINGER_PASSWORD` is then the
 only thing protecting it.** Recommend putting Cloudflare Access in front of
 the hostname as a second gate.
 
@@ -483,7 +990,7 @@ them this list.
 
 1. In the Cloudflare Zero Trust dashboard, open Networks, then Tunnels, and
    create a tunnel of type Cloudflared. It is remotely managed and gives you
-   a token.
+   a token. One tunnel can carry both pages, each on its own hostname.
 2. Add a public hostname to the tunnel (for example `pinger.example.com`)
    with the service `http://pinger:8377`.
 3. Put the token in `.env` as `TUNNEL_TOKEN=...`. Do not print it.
@@ -505,6 +1012,12 @@ working unless you or the developer opened the hostname.
 
 | You see | Do |
 |---|---|
+| `Config error. public.logo ...` | The sentence says what is wrong with the file. The logo is a PNG, SVG, WebP or JPEG of at most 200 KB inside the config's directory, in `branding/` with Docker. It is never a URL. Without a file from the developer, remove `public.logo` |
+| `setup` exits 0 with subscribers on and prints no `subscribers` step | The config did not load, and `setup` skipped subscribers without saying so. Run `check --json`, fix what it reports, run `setup` again |
+| An `incident` command says `needs the environment variable X, which is not set` | Run it with `node --env-file-if-exists=.env src/cli.ts incident ...`, so the config can be read the way the monitor reads it |
+| With Docker, a change to `pinger.config.json` or `.env` has no effect | Recreate the container with `docker compose up -d --force-recreate pinger`. A plain restart can keep the old file |
+| The public hostname asks for a password | It points at the private port. In Cloudflare, change the service of that hostname to `http://pinger:8378` |
+| `"subscribers":"on, waiting for setup"` in the `public_started` log line | Run `setup` again, then restart the monitor |
 | `Config error. public needs at least one check with a public block` | Add a `public` block with a `name` to each check the developer wants on the public page, or remove the `public` section |
 | `PINGER_PUBLIC_PORT must differ from PINGER_PORT` | Give the public page its own port. The default is 8378 |
 | `Refusing to listen on ... without PINGER_PASSWORD` | Set `PINGER_PASSWORD` in `.env`, or use the default `PINGER_HOST=127.0.0.1` |

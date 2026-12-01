@@ -43,7 +43,7 @@ test('the plain example publishes nothing, and the public one uses every field u
 
 /** The fenced `json` blocks of a document that are whole configs. */
 function configBlocks(markdown: string): string[] {
-  return [...markdown.matchAll(/```json\n([\s\S]*?)```/g)].map((m) => m[1]!).filter((b) => /^\{/.test(b) && b.includes('"checks"'));
+  return [...markdown.matchAll(/```json\n([\s\S]*?)```/g)].map((m) => m[1]!).filter((b) => b.trimStart().startsWith('{') && b.includes('"checks"'));
 }
 
 for (const doc of ['README.md', 'AGENTS.md']) {

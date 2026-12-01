@@ -348,7 +348,8 @@ variables below are not read.
     "url": "https://acme.example/",
     "liveStates": true,
     "attribution": true,
-    "accent": "#7c3aed"
+    "accent": "#7c3aed",
+    "logo": "branding/logo.svg"
   },
   "checks": [
     { "id": "api-health", "name": "API health", "url": "https://api.example.com/health",
@@ -365,6 +366,7 @@ variables below are not read.
   `http` or `https`, with no username or password. `accent` is a hex colour,
   `#rgb` or `#rrggbb`, and nothing else: it is written into a style sheet.
   `liveStates` and `attribution` are `true` or `false`, both default `true`.
+  `logo` is the path of a local image file (see "Logo").
 - A check's `public.name` is required in the block (one line, at most 100
   characters). `public.group` is optional (at most 60).
 - Unknown fields are errors here too.
@@ -395,7 +397,7 @@ further. The whole shape:
 ```json
 {
   "generatedAt": "2026-12-01T12:00:00.000Z",
-  "page": { "title": "Acme status", "description": null, "url": null, "accent": null, "attribution": true },
+  "page": { "title": "Acme status", "description": null, "url": null, "accent": null, "attribution": true, "logo": null },
   "overall": { "state": "partial_outage", "text": "Partial outage" },
   "groups": [
     { "name": "Platform", "components": [ {
@@ -456,10 +458,12 @@ Server-rendered HTML with no script, the same look as the private page (black
 on white, hairline cards, the serif headline with the lilac light behind it).
 The owner's `title` is the page's name and the overall line is the headline.
 The accent colour is used in two places only: a dot beside the title and a
-thin rule along the top. The page may be indexed (`robots` is `index,
+thin rule along the top. With a logo, the logo takes the place of the dot.
+The page may be indexed (`robots` is `index,
 follow`; the private page stays `noindex`), refreshes itself every 60
 seconds, loads nothing from another host, and its outbound links carry
-`rel="noreferrer noopener"`.
+`rel="noreferrer noopener"`. The one image it can show is the owner's logo,
+from its own listener.
 
 With `attribution` on, the footer reads "Open source status page by
 molted.email" with links to molted.email and the repository. With it off the
@@ -468,6 +472,93 @@ page does not mention Molted at all.
 The renderer checks the accent and the product link again before it writes
 them, although the config already did. It is exported and takes a model, so
 it does not trust where the model came from.
+
+### Logo
+
+`public.logo` names one image file on disk. `src/logo.ts` reads and checks
+it when the config is loaded, and from then on the pinger holds its bytes in
+memory. No request ever reaches the file system.
+
+```json
+"public": { "title": "Acme status", "logo": "branding/logo.svg" }
+```
+
+**It is a file, never a URL.** The page loads nothing from another host, and
+a logo is no exception. A value with a scheme, or one that starts with `//`,
+is refused.
+
+**What is checked, in this order.** Each refusal is a config error that
+starts with `public.logo`, so a bad logo stops `check`, `doctor` and `run`
+instead of showing a broken image on a live page.
+
+1. The value is one line of text, not a URL and not an absolute path, and
+   its name ends in `.png`, `.svg`, `.webp`, `.jpg` or `.jpeg`.
+2. The path as written stays inside the directory of the config file. This
+   is decided before the file system is asked anything, so the error for
+   `../x.png` is the same whether or not that file exists.
+3. The path as the file system resolves it stays inside that directory too,
+   so a symlink cannot lead out. A symlink that stays inside is followed.
+4. It exists, is a regular file, and is at most 200 KB (204,800 bytes).
+5. Its content is what its name says. PNG, JPEG and WebP are recognised by
+   their first bytes. An SVG has to be valid UTF-8 whose root element is
+   `svg` and is closed, after an optional XML declaration, comments and a
+   document type without an internal subset. That is a check of the shape.
+   It is not an XML parser, and it does not look inside the drawing.
+
+No error names a directory. The message says what is wrong with the field.
+
+**What is kept.** The bytes, the content type, whether it may be the
+favicon, and a path of the form `/logo-<16 hex>.<ext>`, where the hex is
+the start of the SHA-256 of the bytes. Where the file lives is not kept
+anywhere in the loaded config, so nothing served later can say it.
+
+**How it is served.** The public listener answers `GET` and `HEAD` on that
+exact path with the bytes, the content type, `x-content-type-options:
+nosniff`, `cache-control: public, max-age=31536000, immutable` (the hash is
+in the path, so a new logo has a new address) and a
+`content-security-policy` of `default-src 'none'` with `sandbox`. An SVG
+that someone opens directly can therefore run no script and load nothing.
+The policy still allows inline styles, as the page's own does, because an
+SVG may carry a `style` element and nothing can be fetched through one.
+Every other path that starts with `/logo` is a 404 like any unknown path.
+The private listener has no such route.
+
+**On the page.** `<img class="logo" src="/logo-….svg" alt="the title"
+height="28">` beside the title, in place of the accent dot, 28 pixels high
+and at most 180 wide. A PNG or SVG is also the favicon (`<link
+rel="icon">`). WebP and JPEG are not, because not every browser takes them
+as one. With a logo the page's own policy gains `img-src 'self'`, and only
+then. The renderer checks the path against the same pattern again and
+falls back to the dot for anything else.
+
+**Without a logo nothing changes.** The page and its headers are byte for
+byte what they were before logos existed. A test pins that, and it was
+compared once against the commit before this slice with a hash of the page
+in three shapes.
+
+**In the public model** `page.logo` is that path or `null`.
+
+**Docker.** The compose file mounts `./branding` read-only at
+`/config/branding`, beside the config at `/config/pinger.config.json`. So
+`"logo": "branding/logo.svg"` is the same line with plain Node and in the
+container. `branding/` is gitignored apart from `example-logo.svg`, which
+`pinger.config.public.example.json` names so that the example loads.
+
+**Tests** (`test/logo.test.ts`). Every refusal above, the headers, the 404s
+around the path, the private listener, the page with and without a logo,
+and `check` and `run` as child processes. Each guard was broken on purpose
+and seen to fail: 22 changes to `src/logo.ts` and `src/public.ts`, one at a
+time, among them each containment check alone, the size limit, the content
+check, the URL refusal, the exact path match, `sandbox`, `nosniff`, and
+three ways of letting the file's location out, which the leak guard caught.
+
+What this does not cover. The file is checked once at start, so a file
+swapped on disk later is not noticed until a restart (the old bytes keep
+being served). No
+image is decoded, so a file with the right first bytes and a broken rest is
+accepted and shows as a broken image. Nobody has looked at a logo in a
+browser other than headless Chrome, and the logo was never served from a
+container.
 
 ### The public listener
 
@@ -478,6 +569,7 @@ Its own listener with its own route table, in `src/public.ts`.
 - `GET /` is the page, `GET /api/status` is the model above as JSON, and
   `GET /healthz` answers `{"ok":true}`. `HEAD` works on all three. Any other
   path is 404 and any other method is 405. Paths are matched exactly.
+- With a logo there is one more path, the logo's own (see "Logo").
 - One route takes input, `POST /subscribe`, and only while the subscribe box
   is shown (see "Subscribers"). With subscribers off it does not exist and a
   POST gets the same 405 as before.
@@ -748,6 +840,13 @@ hidden check has (6143752). It
 then asserts that neither a named needle nor the marker itself appears in the
 public model, the page, the JSON, a 404, a 405, a 500, `/healthz`, or any
 response header.
+
+For the logo it plants a file in a marked directory under a marked name,
+inside a temporary directory that stands in for the install, and runs every
+scenario once more with that logo. Neither marker and no part of that
+directory's path may appear in the model or in any response, the logo's own
+included. The loaded config keeps no path at all, so the plant is the config
+as written and the file on disk.
 
 Since publishing exists it also plants posts. In every state there is an open
 post behind the open incident (whose ref, thread id, root message id and
@@ -1496,7 +1595,8 @@ that gets the order wrong keeps the results instead of losing the day.
 
 - `Dockerfile`: `node:24.22.1-alpine`, no install step, user `node`, `/data`
   is a volume, the config is mounted read-only at
-  `/config/pinger.config.json`. The container listens on `0.0.0.0`, so it
+  `/config/pinger.config.json` and `./branding` (the logo) at
+  `/config/branding`. The container listens on `0.0.0.0`, so it
   does not start without `PINGER_PASSWORD`.
 - `docker-compose.yml` publishes the port on `127.0.0.1` only and refuses to
   start without `PINGER_PASSWORD`. It publishes the public page's port 8378
@@ -1526,8 +1626,8 @@ that gets the order wrong keeps the results instead of losing the day.
 
 Tracked as issues: UI config editor, npm package, published Docker image, more
 check types (TCP, DNS, TLS expiry, JSON assertions), several recipients, SSE
-instead of polling for replies. Of the public status page, a logo is a
-later slice, and so is a private answer to a publishing reply that was
-refused. Not part of subscribers: per-component subscriptions, digest
+instead of polling for replies. Of the public status page, a private
+answer to a publishing reply that was refused is a later slice, and themes
+beyond a logo and one colour are not planned. Not part of subscribers: per-component subscriptions, digest
 emails, RSS or webhooks, a confirm page of the pinger's own. Charts of response time and scheduled
 maintenance are not part of it.
