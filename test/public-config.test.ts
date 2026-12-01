@@ -1,6 +1,8 @@
 // The `public` section and the per-check `public` block.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { ConfigError, parseConfig } from '../src/config.ts';
 
 const check = (over: Record<string, unknown> = {}) => ({ id: 'api', name: 'API', url: 'https://api.example.com/health', ...over });
@@ -97,4 +99,15 @@ test('a config error about a public field never quotes the value', () => {
     assert.ok(e instanceof ConfigError);
     assert.ok(!e.message.includes('zz-not-a-colour-zz'), e.message);
   }
+});
+
+test('the example configs load: the plain one publishes nothing, the public one marks two of three checks', () => {
+  const read = (name: string) => JSON.parse(readFileSync(join(import.meta.dirname, '..', name), 'utf8')) as unknown;
+  const env = { API_HEALTH_TOKEN: 'x' };
+  const plain = parseConfig(read('pinger.config.example.json'), env);
+  assert.equal(plain.public, null);
+  assert.ok(plain.checks.every((c) => c.public === null));
+  const pub = parseConfig(read('pinger.config.public.example.json'), env);
+  assert.equal(pub.public!.title, 'Acme status');
+  assert.deepEqual(pub.checks.map((c) => c.public?.name ?? null), ['Website', 'API', null]);
 });

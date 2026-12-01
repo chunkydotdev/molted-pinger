@@ -319,6 +319,51 @@ Finish with a short summary:
 - that their Molted account lives at https://molted.email/app and is on the
   Free plan.
 
+## Optional. A public status page
+
+Only if the developer asks for a page their own users can read. It is in
+progress: it shows components and their state, and it has no incident posts
+and no subscribers yet. Tell the developer that.
+
+Add a `public` section to `pinger.config.json` and a `public` block to each
+check that belongs on the page. `pinger.config.public.example.json` shows
+all of it.
+
+```json
+{
+  "public": { "title": "Acme status", "url": "https://example.com/" },
+  "checks": [
+    { "id": "api-health", "name": "API health", "url": "https://api.example.com/health",
+      "public": { "name": "API", "group": "Platform" } }
+  ]
+}
+```
+
+- Ask the developer which checks are public and what to call them. Never
+  decide that yourself. A check without a `public` block is never shown.
+- `public.title` is required. Optional: `description`, `url` (the product's
+  site), `accent` (a hex colour such as `#7c3aed`), `liveStates` and
+  `attribution` (both `true` by default).
+- Everything in the `public` section and in a `public` block is shown to
+  anyone. Do not put anything internal there. `${env:NAME}` is not filled in.
+- With `liveStates` on, a failing check shows as an outage on the public
+  page at once. Say so, and offer `"liveStates": false` if the developer
+  wants the page to stay quiet.
+
+After a restart the page is at `http://127.0.0.1:8378` (`PINGER_PUBLIC_HOST`,
+`PINGER_PUBLIC_PORT`). It has no password. Verify it:
+
+```bash
+curl -s http://127.0.0.1:8378/api/status
+```
+
+The answer has `overall`, `groups` and an empty `incidents` list, and names
+only the public components. A component reads `unknown` until its first
+result is in. With Docker the same port is published on `127.0.0.1:8378` of
+the host. To put it on the internet, add a hostname to the tunnel below with
+the service `http://pinger:8378`. Never use 8377 for a public hostname: that
+is the private page.
+
 ## Optional. Expose it with a Cloudflare Tunnel
 
 Only if the developer asks for the status page to be reachable from outside
@@ -357,6 +402,8 @@ working unless you or the developer opened the hostname.
 
 | You see | Do |
 |---|---|
+| `Config error. public needs at least one check with a public block` | Add a `public` block with a `name` to each check the developer wants on the public page, or remove the `public` section |
+| `PINGER_PUBLIC_PORT must differ from PINGER_PORT` | Give the public page its own port. The default is 8378 |
 | `Refusing to listen on ... without PINGER_PASSWORD` | Set `PINGER_PASSWORD` in `.env`, or use the default `PINGER_HOST=127.0.0.1` |
 | `Config error. checks[0].headers.Authorization needs the environment variable X` | Add `X=...` to `.env` |
 | `setup` exit 1, "the Molted account for this address exists, but creating its API key failed" | Run the same `setup` command again. It signs in to the account it created and finishes. Do not sign up again and do not ask the developer for anything |
