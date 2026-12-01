@@ -503,11 +503,12 @@ export async function runDoctor(opts: DoctorOptions): Promise<{ report: DoctorRe
   } else {
     const store = new Store(dbPath);
     try {
-      const beat = store.getMeta<{ at: number }>(HEARTBEAT_KEY);
-      const fresh = beat !== null && Date.now() - beat.at < HEARTBEAT_FRESH_MS;
+      const beat = store.getMeta<{ at: number; stopped?: boolean }>(HEARTBEAT_KEY);
+      const stopped = beat !== null && beat.stopped === true;
+      const fresh = beat !== null && !stopped && Date.now() - beat.at < HEARTBEAT_FRESH_MS;
       steps.push(fresh
         ? { id: 'daemon', status: 'done', owner: 'agent', why: 'The monitor is running.' }
-        : { id: 'daemon', status: 'todo', owner: 'agent', why: beat ? `The monitor is not running. Its last sign of life was at ${new Date(beat.at).toISOString()}.` : 'The monitor is not running.', do: 'Start it with `npm start` or `docker compose up -d`.' });
+        : { id: 'daemon', status: 'todo', owner: 'agent', why: stopped ? `The monitor is not running. It was stopped at ${new Date(beat.at).toISOString()}.` : beat ? `The monitor is not running. Its last sign of life was at ${new Date(beat.at).toISOString()}.` : 'The monitor is not running.', do: 'Start it with `npm start` or `docker compose up -d`.' });
       if (config) {
         alerting = alertingHealth(store, config, Date.now());
         const trouble = alerting.outboxDepth > 0 || alerting.lastError !== null || alerting.capReached;

@@ -400,6 +400,9 @@ async function cmdRun(): Promise<number> {
         const wait = setInterval(() => {
           if (busy) return;
           clearInterval(wait);
+          // A clean stop says so, so that doctor does not report this process as running for
+          // the 30 seconds its last sign of life would still count.
+          store.setMeta(HEARTBEAT_KEY, { at: Date.now(), pid: process.pid, stopped: true });
           store.close();
           resolveExit(0);
         }, 50);

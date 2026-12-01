@@ -215,3 +215,48 @@ test('without MOLTED_BASE_URL, and with it set to the real address, there is no 
     }
   } finally { await w.cleanup(); }
 });
+
+test('doctor sees a monitor that runs, and after a clean stop it says so at once, not 30 seconds later', async () => {
+  const tmp = tmpDir();
+  const target = await startTarget();
+  const fake = new FakeMolted();
+  await fake.start();
+  const configPath = join(tmp.dir, 'pinger.config.json');
+  writeFileSync(configPath, JSON.stringify({ alertTo: 'dev@corp.io', checks: [{ id: 'a', name: 'A', url: `${target.url}/ok` }] }));
+  const env = { PATH: process.env.PATH ?? '', NODE_TEST_CONTEXT: 'child', PINGER_CONFIG: configPath, PINGER_DATA_DIR: join(tmp.dir, 'data'), PINGER_HOST: '127.0.0.1', PINGER_PORT: '0', MOLTED_BASE_URL: fake.baseUrl, MOLTED_API_KEY: fake.seedKey({ plan: 'free' }) };
+  const doctor = () => new Promise<{ code: number | null; report: { ready: boolean; steps: AnyStep[]; next: { step: string } | null } }>((resolve, reject) => {
+    const child = spawn(process.execPath, [CLI, 'doctor'], { env, stdio: ['ignore', 'pipe', 'ignore'] });
+    let stdout = '';
+    child.stdout.on('data', (d) => { stdout += d; });
+    const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('doctor did not exit')); }, 15_000);
+    child.on('close', (code) => { clearTimeout(timer); resolve({ code, report: JSON.parse(stdout) }); });
+  });
+  // The one process this test starts, stopped by its own pid.
+  const monitor = spawn(process.execPath, [CLI, 'run'], { env, stdio: ['ignore', 'ignore', 'pipe'] });
+  try {
+    const exited = new Promise<number | null>((resolve) => monitor.on('close', resolve));
+    const deadline = Date.now() + 15_000;
+    let running = await doctor();
+    while (step(running.report, 'daemon')?.status !== 'done') {
+      assert.ok(Date.now() < deadline, 'the monitor never showed a sign of life');
+      await new Promise((r) => setTimeout(r, 100));
+      running = await doctor();
+    }
+    assert.equal(step(running.report, 'daemon')!.why, 'The monitor is running.');
+    assert.equal(running.code, 0);
+
+    monitor.kill('SIGTERM');
+    assert.equal(await exited, 0, 'it stops cleanly on SIGTERM');
+    const stopped = await doctor();
+    const daemon = step(stopped.report, 'daemon')!;
+    assert.equal(daemon.status, 'todo');
+    assert.match(daemon.why, /^The monitor is not running\. It was stopped at \d{4}-\d\d-\d\dT[\d:.]+Z\.$/);
+    assert.equal(stopped.code, 1);
+    assert.equal(stopped.report.next!.step, 'daemon');
+  } finally {
+    monitor.kill('SIGKILL');
+    await fake.close();
+    await target.close();
+    tmp.cleanup();
+  }
+});
