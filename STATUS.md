@@ -40,7 +40,7 @@ Last updated: 2026-12-02
   SQLite store, Molted client, outbox notifier, reply commands, `setup`,
   `doctor`, `run`, `check`, `test-alert`, status page, Dockerfile, compose
   file with an optional Cloudflare Tunnel profile, CI workflow.
-- **Tested:** 617 tests with `node:test` (99 when v1 was built), all against the in-repo fake Molted
+- **Tested:** 618 tests with `node:test` (99 when v1 was built), all against the in-repo fake Molted
   server and local HTTP servers. No test touches the network. The Docker
   image was built once locally and its `--help`, `check`, bind refusal and
   SQLite access as the `node` user were run by hand.

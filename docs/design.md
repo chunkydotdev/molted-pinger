@@ -2153,19 +2153,22 @@ The four facts for this rule (`test/sender-setup.test.ts`, "a workspace
 that came with MOLTED_API_KEY is never renamed, never re-defaulted, and
 gets no mailbox the config does not name"):
 
-1. *Driven to fail.* Three times. With every mailbox treated as one setup
+1. *Driven to fail.* Four times. With every mailbox treated as one setup
    made, the test failed on the rename of a mailbox with a name of its own.
    With every workspace treated as signed up, it failed on the created
    mailbox. With the lookup before a create removed, it failed on a second
-   create. The fake records every `POST` and `PATCH` to a mailbox, and the
+   create. And for a workspace the pinger once signed up whose key later
+   moved to `MOLTED_API_KEY`, a second test failed when the lost page
+   mailbox was made again. The fake records every `POST` and `PATCH` to a mailbox, and the
    test asserts that the record is empty and that address, name, status and
    chosen default of every mailbox are what they were.
 2. *No branch.* Nothing in the source sends `isDefault`, so "never
    re-defaulted" has no branch to drive. It is covered only by the empty
    write record, which the rename case shows does catch a `PATCH`. A
-   mailbox-scoped key, and a workspace reached through both
-   `MOLTED_API_KEY` and a leftover `credentials.json`, are not tested. The
-   second is treated as brought, because the environment wins.
+   key limited to some mailboxes is not tested. A workspace reached
+   through `MOLTED_API_KEY` with a leftover `credentials.json` is treated
+   as brought, because the environment wins: it keeps the page mailbox an
+   earlier setup made and gets no new one.
 3. *Share of cases.* The test covers the two shapes that matter: no sender
    field set, and both fields naming mailboxes that exist. A brought
    workspace where the config names a mailbox that does not exist is a

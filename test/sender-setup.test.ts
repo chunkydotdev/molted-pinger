@@ -516,3 +516,30 @@ test('a key that may send and may not read the mailbox list: setup and doctor st
     assert.deepEqual(w.mailboxWrites(), []);
   } finally { await w.cleanup(); }
 });
+
+test('the key moves to MOLTED_API_KEY on a workspace the pinger once signed up: the page keeps its mailbox, and a lost one is not made again', async () => {
+  const w = await world();
+  try {
+    await w.signedUp();
+    assert.equal((await w.setup()).exitCode, 0);
+    const made = w.fake.mailboxByAddress('acme-status@agent.molted.email')!;
+    // From here on the workspace counts as somebody's own.
+    w.env.MOLTED_API_KEY = [...w.fake.keys][0]!;
+    const writes = w.fake.mailboxWrites.length;
+    const a = await w.setup();
+    assert.equal(a.exitCode, 0, JSON.stringify(a.report.steps, null, 1));
+    assert.equal(a.step('subscriber_sender')!.status, 'done');
+    assert.match(a.step('subscriber_sender')!.why, /acme-status@agent\.molted\.email/);
+    assert.equal(w.journeyStep()!.config.mailboxId, made.id, 'setup and the running monitor agree on the sender');
+    assert.equal(w.fake.mailboxWrites.length, writes);
+
+    made.deleted = true;
+    w.fake.takenElsewhere.clear();
+    const b = await w.setup();
+    assert.equal(b.exitCode, 1);
+    assert.equal(b.step('subscriber_sender')!.status, 'error');
+    assert.match(b.step('subscriber_sender')!.do!, /public\.subscribers\.mailbox/);
+    assert.equal(w.fake.mailboxWrites.length, writes, 'nothing is created on a workspace that came with a key');
+    assert.equal(b.step('subscribers'), undefined);
+  } finally { await w.cleanup(); }
+});
