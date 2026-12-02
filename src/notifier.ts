@@ -5,7 +5,8 @@ import type { CheckConfig, Config } from './config.ts';
 import type { CheckResult } from './checker.ts';
 import { limitOf, noteMoltedLimit, noteSpend } from './limits.ts';
 import { log } from './log.ts';
-import { MoltedError, mailboxFromSetup, type MoltedClient, type SendAnswer, type SendBody } from './molted.ts';
+import { MoltedError, type MoltedClient, type SendAnswer, type SendBody } from './molted.ts';
+import { Senders, alertMailboxes, noteAlertMailbox } from './senders.ts';
 import type { Incident, OutboxEvent, OutboxItem, Store } from './store.ts';
 
 const MIN = 60_000;
@@ -19,6 +20,8 @@ export const RETRYABLE = new Set([
   'cooldown', 'hourly_limit_exceeded', 'daily_limit_exceeded', 'budget_exceeded', 'monthly_limit_exceeded',
   'monthly_budget_exceeded', 'free_sends_paused', 'tenant_paused', 'mailbox_paused', 'mailbox_not_active',
   'trial_not_activated', 'subscription_expired', 'domain_throttled', 'warmup_limit', 'lease_conflict',
+  // The sender's domain lost its verification, or never had it. It clears when the DNS records are right again.
+  'sender_domain_not_verified',
   'domain_minute_limit_exceeded', 'domain_hourly_limit_exceeded', 'domain_daily_limit_exceeded',
 ]);
 
@@ -119,7 +122,7 @@ export class Notifier {
   private store: Store;
   private molted: MoltedClient;
   private now: () => number;
-  private mailboxId: string | null = null;
+  private senders: Senders;
   private flushing = false;
 
   constructor(opts: { config: Config; store: Store; molted: MoltedClient; now?: () => number }) {
@@ -127,6 +130,7 @@ export class Notifier {
     this.store = opts.store;
     this.molted = opts.molted;
     this.now = opts.now ?? Date.now;
+    this.senders = new Senders({ molted: opts.molted, now: this.now });
   }
 
   // ---- what the emails say --------------------------------------------------
@@ -248,11 +252,14 @@ export class Notifier {
 
   // ---- sending --------------------------------------------------------------
 
+  /**
+   * The mailbox a new thread starts in: the address the config names, else the default of
+   * the workspace. It throws when that mailbox cannot be used, and the email then waits in
+   * the outbox. It is never sent from another mailbox instead.
+   */
   private async getMailboxId(): Promise<string> {
-    if (this.mailboxId) return this.mailboxId;
-    const id = mailboxFromSetup(await this.molted.getSetup());
-    if (!id) throw new MoltedError('Molted lists no active mailbox for this key', 0, 'no_mailbox', null);
-    this.mailboxId = id;
+    const id = (await this.senders.alert(this.config)).id;
+    noteAlertMailbox(this.store, id);
     return id;
   }
 
@@ -282,12 +289,19 @@ export class Notifier {
 
   /** The Molted thread whose first message has this subject, skipping threads Molted made for blocked sends. */
   private async findThread(subject: string): Promise<string | null> {
-    const mailboxId = await this.getMailboxId();
-    const items = await this.molted.listThreads({ mailboxId, contactEmail: this.config.alertTo, limit: 50 });
-    const hits = items
-      .filter((t) => t.subject === subject && !(t.metadata && typeof t.metadata === 'object' && (t.metadata as Record<string, unknown>).queue))
-      .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
-    return hits[0]?.id ?? null;
+    // The alert may have left from an earlier mailbox, when the owner changed the address
+    // since. Its thread is there, so every mailbox the alerts have left from is looked at,
+    // the newest first. Almost always that is one mailbox and one read.
+    const known = alertMailboxes(this.store);
+    const ids = known.length > 0 ? known : [await this.getMailboxId()];
+    for (const mailboxId of ids) {
+      const items = await this.molted.listThreads({ mailboxId, contactEmail: this.config.alertTo, limit: 50 });
+      const hits = items
+        .filter((t) => t.subject === subject && !(t.metadata && typeof t.metadata === 'object' && (t.metadata as Record<string, unknown>).queue))
+        .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+      if (hits[0]) return hits[0].id;
+    }
+    return null;
   }
 
   private async threadingHeaders(incident: Incident): Promise<Record<string, string> | undefined> {

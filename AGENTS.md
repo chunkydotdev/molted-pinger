@@ -273,11 +273,20 @@ More things to know:
   "steps": [
     { "id": "credentials", "status": "done", "owner": "agent", "why": "Using the key stored in the data directory." },
     { "id": "plan", "status": "done", "owner": "agent", "why": "Molted says this workspace is ready to send." },
+    {
+      "id": "alert_sender",
+      "status": "done",
+      "owner": "agent",
+      "why": "Your alerts are sent from dana@agent.molted.email as \"molted-pinger\", the default mailbox of this Molted workspace. The mailbox is active, on Molted's shared domain."
+    },
     { "id": "test_alert", "status": "done", "owner": "agent", "why": "Sent a test alert to dana@acme.dev." }
   ],
   "next": null
 }
 ```
+
+The `alert_sender` step names the mailbox the alerts leave from. To send
+from the developer's own domain later, see "Send from your own domain".
 
 Ask the developer whether the test alert arrived. If it is not in the inbox,
 have them look in spam and mark it as not spam. If the `test_alert` step
@@ -791,12 +800,31 @@ template, a journey that sends that email when someone subscribes, and the
 journey's activation. Exit code 0 and a `subscribers` step with the status
 `done` mean all four exist.
 
+Before those four it settles who sends the mail, in a `subscriber_sender`
+step. On a workspace `setup` signed up it creates one mailbox for the page,
+named after `public.title`, so subscribers get mail from "Acme status" and
+not from the mailbox the developer's alerts use. On a workspace that came
+with `MOLTED_API_KEY` it creates nothing and the step is a `warning` that
+both share one mailbox. "Send from your own domain" has the rest.
+
 ```json
 {
   "ready": true,
   "steps": [
     { "id": "credentials", "status": "done", "owner": "agent", "why": "Using the key stored in the data directory." },
     { "id": "plan", "status": "done", "owner": "agent", "why": "Molted says this workspace is ready to send." },
+    {
+      "id": "alert_sender",
+      "status": "done",
+      "owner": "agent",
+      "why": "Your alerts are sent from dana@agent.molted.email as \"molted-pinger\", the default mailbox of this Molted workspace. The mailbox is active, on Molted's shared domain."
+    },
+    {
+      "id": "subscriber_sender",
+      "status": "done",
+      "owner": "agent",
+      "why": "Subscriber mail is sent from acme-status@agent.molted.email as \"Acme status\", the mailbox setup made for this page. The mailbox is active, on Molted's shared domain. Created the mailbox acme-status@agent.molted.email."
+    },
     {
       "id": "subscribers",
       "status": "done",
@@ -1198,6 +1226,8 @@ The limits of a new Free workspace, in numbers. Tell the developer.
 |---|---|---|
 | `enabled` | `false` | The switch |
 | `listName` | the title plus " updates" | The name of the list in Molted |
+| `mailbox` | see "Send from your own domain" | The address confirmation emails and notices are sent from |
+| `senderName` | the page title | The sender name of that mailbox, when `setup` created it |
 | `holdSeconds` | 120 | How long a published update waits before its emails leave. 0 to 3600 |
 | `noticesPerHour`, `noticesPerDay` | 20, 50 | Notices per UTC hour and day |
 | `alertReserveHour`, `alertReserveDay`, `alertReserveMonth` | 5, 10, 20 | Sends that stay free for the developer's alerts, of what Molted says is left |
@@ -1399,6 +1429,177 @@ Finish with a short summary. Say each of these.
 - Every `warning` that `doctor` or `check` still shows, such as a missing
   `public.pageUrl`.
 
+## Send from your own domain
+
+Read this when the developer wants the status page to send mail under the
+product's own name and from the product's own domain, or when `doctor`
+shows a `subscriber_sender` warning that they want gone.
+
+There are two senders.
+
+- **The alert sender** is the mailbox the developer's alerts leave from.
+  Their replies (`ack`, `publish` and the rest) are read from its threads.
+  It is the default mailbox of the Molted workspace unless `mailbox` in the
+  config names another address.
+- **The subscriber sender** is the mailbox confirmation emails and notices
+  leave from. On a workspace `setup` signed up, `setup` creates one on
+  Molted's shared domain from the page title, for example
+  `acme-status@agent.molted.email` with the sender name "Acme status". On a
+  workspace that came with `MOLTED_API_KEY` it is the alert sender, until
+  `public.subscribers.mailbox` names another address.
+
+None of this needs a domain. A page that is fine with
+`acme-status@agent.molted.email` is done after `setup`. The rest of this
+section is for a domain of the developer's own.
+
+### What is the developer's, and what you may do
+
+| The developer | You |
+|---|---|
+| Chooses the Molted plan. A custom domain needs a paid one | Tell them the numbers below. Never start a checkout |
+| Chooses the mail domain and the two addresses | Suggest a subdomain and say why |
+| Adds the domain in Molted and adds the DNS records at their DNS provider | Read the records out for them if they ask. Never change DNS yourself unless they hand you that job in so many words |
+| Decides the sender name subscribers see | Write the two config fields, run `setup`, restart the monitor, run `doctor` |
+
+| Plan | Mailboxes | Custom domains |
+|---|---|---|
+| Free | 3 | none |
+| Solo, $19 a month | 10 | 3 |
+| Team, $79 a month | 50 | 10 |
+
+A paid plan starts with a 3 day trial that allows 3 mailboxes and 1 custom
+domain.
+
+### D1. Choose the names
+
+Suggest a subdomain that carries no other mail, such as
+`updates.example.com`, and give the developer the two reasons.
+
+- Molted's DNS records for a domain include one for incoming mail on the
+  domain itself. It replaces whatever receives mail on that name today. On
+  the product's main domain that would be the team's own mailboxes. On a
+  subdomain used for nothing else, nothing is lost.
+- The alerts need that incoming record. A reply command works only when
+  the developer's reply reaches Molted, and a reply goes to the alert
+  mailbox's own address.
+
+The mail domain must not be the hostname of the status page. A page behind
+a tunnel or any other CNAME, such as `status.example.com`, cannot carry
+mail records as well, because a name with a CNAME can hold no other record.
+So the page is at `status.example.com` and the mail comes from
+`updates.example.com`.
+
+### D2. The developer adds and verifies the domain in Molted
+
+The pinger has no domain commands and will not get any. The developer adds
+the domain in the Molted app under Settings, Domains, or with the Molted
+CLI.
+
+```bash
+molted domains add updates.example.com
+molted domains verify <the domain id that add printed>
+```
+
+Molted shows the DNS records. The developer adds every one of them at their
+DNS provider, the incoming mail record included, and waits until Molted
+shows the domain as verified. Do not write the config fields before that.
+A config that names a mailbox which cannot send holds mail back. It does
+not fall back to another sender.
+
+### D3. Name the two addresses and run setup
+
+```json
+{
+  "alertTo": "DEVELOPER_ADDRESS",
+  "mailbox": "alerts@updates.example.com",
+  "public": {
+    "title": "Acme status",
+    "pageUrl": "https://status.example.com/",
+    "subscribers": {
+      "enabled": true,
+      "mailbox": "status@updates.example.com",
+      "senderName": "Acme status"
+    }
+  },
+  "checks": [
+    { "id": "website", "name": "Website", "url": "https://example.com/", "public": { "name": "Website" } }
+  ]
+}
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `mailbox` | the default mailbox of the workspace | The alert sender. Private, never on the public page |
+| `public.subscribers.mailbox` | the mailbox `setup` made for the page, or the alert sender on a workspace that came with `MOLTED_API_KEY` | The subscriber sender |
+| `public.subscribers.senderName` | `public.title` | The sender name of the subscriber mailbox, when `setup` created it |
+
+Either field can be set alone. Then run `setup`, restart the monitor (it
+reads the config when it starts) and run `doctor`.
+
+```bash
+node --env-file-if-exists=.env src/cli.ts setup --email DEVELOPER_ADDRESS
+# Docker
+docker compose run --rm pinger setup --email DEVELOPER_ADDRESS
+```
+
+`setup` creates each named mailbox that does not exist yet, sends one test
+alert from a newly named alert mailbox, and points the confirmation email
+at the subscriber mailbox. Its two steps then read like this.
+
+```json
+[
+  {
+    "id": "alert_sender",
+    "status": "done",
+    "owner": "agent",
+    "why": "Your alerts are sent from alerts@updates.example.com as \"molted-pinger\". The mailbox is active and its domain updates.example.com is verified. Created the mailbox alerts@updates.example.com."
+  },
+  {
+    "id": "subscriber_sender",
+    "status": "done",
+    "owner": "agent",
+    "why": "Subscriber mail is sent from status@updates.example.com as \"Acme status\". The mailbox is active and its domain updates.example.com is verified. Created the mailbox status@updates.example.com."
+  }
+]
+```
+
+Ask the developer to reply to the new test alert with any word, and to
+look for that reply in the alert mailbox in the Molted app. When it is
+there, replies reach Molted on the new domain and the reply commands will
+work at the next incident. The pinger does not answer a reply to a test
+alert, and `doctor` cannot check this, which it says under `notChecked`.
+
+### When a sender step is not done
+
+| The step says | Whose move | Do |
+|---|---|---|
+| `blocked`, the workspace has not added the domain, or the domain is not verified yet | the developer | D2. `setup` created nothing. Run it again when Molted shows the domain as verified |
+| `blocked`, `Mailbox limit reached` | the developer | The plan, or name a mailbox that already exists |
+| `blocked`, `Molted says ... cannot send`, the mailbox is paused or provisioning | the developer | They resume or activate it in the Molted app. The pinger never does |
+| `error`, Molted did not accept the sender name | you, after asking | Ask the developer for another name and set `public.subscribers.senderName`. Molted screens names on its shared domain for words that read as a role, a brand or an official sender (`support`, `billing`, `admin`, `team` and others). On the developer's own domain it does not |
+| `error`, `Molted could not be asked` | you | Nothing is known yet. Run it again in a minute. This is not the same as "cannot send" |
+| `error`, Molted refused to create the mailbox, the admin scope | you | The key in `MOLTED_API_KEY` may not create mailboxes. The developer creates the mailbox in the Molted app, or gives you a key that may |
+| `warning`, subscriber mail and the alerts share one mailbox | the developer decides | It works. Subscribers see the alert sender, and what they write back lands beside the incident threads. Set `public.subscribers.mailbox` to separate them |
+
+`setup` exits 2 for a `blocked` step and 1 for an `error`, and `"ready"` is
+`false` for both.
+
+### What stays true
+
+- A workspace that came with `MOLTED_API_KEY` is never rearranged. `setup`
+  creates only a mailbox the config names. It never renames a mailbox it
+  did not create and never changes the default mailbox of the workspace.
+- Switching addresses later is safe. Open incidents keep their thread in
+  the old mailbox and replies there are read until they close. New
+  incidents start in the new mailbox. Queued notices leave from the new
+  subscriber mailbox, each once.
+- Neither address is on the public page or in its JSON.
+- Tell the developer this before they choose a workspace. A status page
+  does not belong in a Molted workspace that also sends the product's
+  other mail. When a subscriber unsubscribes from a notice, Molted stops
+  all mail from that workspace to that address, the product's included.
+  The status page gets a workspace of its own.
+
 ## Optional. Expose the private page with a Cloudflare Tunnel
 
 Only if the developer asks for the private status page to be reachable from
@@ -1440,6 +1641,8 @@ working unless you or the developer opened the hostname.
 
 | You see | Do |
 |---|---|
+| `setup` or `doctor` shows `alert_sender` or `subscriber_sender` as `blocked`, `error` or `warning` | The table "When a sender step is not done" under "Send from your own domain" |
+| `Config error. mailbox ...` or `public.subscribers.mailbox ...` | The field takes one plain address, such as `status@updates.example.com`. No name in front, no list, no `${env:NAME}` |
 | `Config error. public.logo ...` | The sentence says what is wrong with the file. The logo is a PNG, SVG, WebP or JPEG of at most 200 KB inside the config's directory, in `branding/` with Docker. It is never a URL. Without a file from the developer, remove `public.logo` |
 | `Config error. public.theme ... a contrast of ...` | The colours the developer chose hide text or a state. Show them the sentence and ask for another colour. The state colours cannot be changed |
 | `Config error. public.theme.fontFile ...` or `public.customCss ...` | The sentence says what is wrong with the file. Fonts are WOFF2 of at most 300 KB, the stylesheet is `.css` of at most 100 KB, both local files inside the config's directory |

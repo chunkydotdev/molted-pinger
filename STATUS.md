@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-01
+Last updated: 2026-12-02
 
 ## Where it stands
 
@@ -40,7 +40,7 @@ Last updated: 2026-12-01
   SQLite store, Molted client, outbox notifier, reply commands, `setup`,
   `doctor`, `run`, `check`, `test-alert`, status page, Dockerfile, compose
   file with an optional Cloudflare Tunnel profile, CI workflow.
-- **Tested:** 580 tests with `node:test` (99 when v1 was built), all against the in-repo fake Molted
+- **Tested:** 617 tests with `node:test` (99 when v1 was built), all against the in-repo fake Molted
   server and local HTTP servers. No test touches the network. The Docker
   image was built once locally and its `--help`, `check`, bind refusal and
   SQLite access as the `node` user were run by hand.
@@ -88,6 +88,31 @@ Last updated: 2026-12-01
   new with this slice. Both load-bearing rules and the address leak guard were
   broken on purpose, 18 mutations in all, and each was seen to fail
   (`docs/design.md`, "Subscribers").
+- **Two senders (2026-12-02, #31):** built, tested against the fake only,
+  **not verified against production**. `mailbox` names the address alerts
+  are sent from, and `public.subscribers.mailbox` the address subscriber
+  mail is sent from, with `public.subscribers.senderName` beside it. Without
+  them, alerts leave from the workspace default (the mailbox Molted marks
+  as the default, no longer "the first one listed"), and on a workspace
+  the pinger signed up `setup` creates one mailbox for the page, named
+  after its title. `setup` creates only a mailbox the config names or that
+  one, never renames a mailbox it did not create and never changes a
+  workspace's default. The confirmation email's journey step names the
+  subscriber mailbox. A sender that cannot be used holds its mail back and
+  is never replaced by another mailbox. `doctor` shows both senders.
+  `docs/design.md`, "Senders".
+  - **For an install from before:** nothing changes with one mailbox. On a
+    workspace the pinger signed up with subscribers on, `doctor` shows a
+    warning and the next `setup` creates the page's mailbox and moves the
+    confirmation email to it. On a brought workspace with several
+    mailboxes and a chosen default that is not the oldest, alerts move to
+    that default.
+  - **Not verified:** everything here against a live workspace. No mailbox
+    was created on production, no custom domain was added or verified, no
+    journey step with a mailbox ran, and no reply was sent to a mailbox on
+    a custom domain. The texts of Molted's refusals (the mailbox limit, a
+    refused sender name) are from Molted's reference and source, not from
+    a live answer.
 - **Logo, docs and the agent path for the public page (2026-12-01, #18,
   the build part):** built. `public.logo` names a local image file (PNG,
   SVG, WebP or JPEG, at most 200 KB, inside the config's directory, never a
@@ -295,6 +320,10 @@ These are also in `docs/molted-api-notes.md` under ASSUMPTIONS.
   handled.
 - A Free workspace receives replies without a hold, and its allowance covers
   a monitor's volume.
+- The two senders against production (#31): a created mailbox, a custom
+  domain, a journey step that names its mailbox, and a reply to an alert
+  from a mailbox on a custom domain. That last one needs the domain's
+  incoming mail to reach Molted, which `doctor` cannot see.
 - `docker compose up -d` end to end. The compose file was validated with
   `docker compose config` and the image was built, but the stack was never
   left running and the `cloudflared` container was never started.

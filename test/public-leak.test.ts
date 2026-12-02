@@ -689,6 +689,7 @@ test('the two sender addresses and their mailbox ids never reach a public surfac
   const checks = [
     { id: 'api', name: 'API health', url: 'http://127.0.0.1:9/health', public: { name: 'API' } },
     { id: 'web', name: 'Web internal', url: 'http://127.0.0.1:9/web', public: { name: 'Website' } },
+    { id: 'db', name: 'Database', url: 'http://127.0.0.1:9/db', public: { name: 'Database' } },
   ];
   const h = await harness({
     alertTo: 'zq-oncall@example.com', mailbox: SENDER_NEEDLES['the alert mailbox address'],
@@ -705,7 +706,7 @@ test('the two sender addresses and their mailbox ids never reach a public surfac
     fake.seedMailbox({ id: SENDER_NEEDLES['the id of the subscriber mailbox']!, address: SENDER_NEEDLES['the subscriber mailbox address']!, displayName: SENDER_NEEDLES['the sender name of subscriber mail']! });
 
     // An incident that started before the owner named a mailbox, so the store remembers the old one too.
-    const before = parseConfig({ alertTo: 'zq-oncall@example.com', checks }, {});
+    const before = parseConfig({ alertTo: 'zq-oncall@example.com', checks: checks.map((c) => ({ id: c.id, name: c.name, url: c.url })) }, {});
     const { Notifier } = await import('../src/notifier.ts');
     const old = new Notifier({ config: before, store: h.store, molted: h.molted, now: h.clock.now });
     const first = h.store.openIncident('web', 'down', 'Web internal', h.clock.now());
@@ -727,8 +728,8 @@ test('the two sender addresses and their mailbox ids never reach a public surfac
     // And a sender problem, so the error that names the address is stored when the page is read.
     fake.mailboxByAddress(SENDER_NEEDLES['the alert mailbox address']!)!.deleted = true;
     h.clock.advance(61_000);
-    h.notifier.reminder(h.store.getOpenIncident('api')!, h.config.checks[0]!);
-    await h.notifier.flush();
+    await h.feed([FAIL, FAIL, FAIL], 'db');
+    assert.match(h.notifier.health().lastError!.message, /zq-alerts@zq-ops\.example\.com/);
 
     // The plants are real: both mailboxes sent, and the store holds both ids and the address.
     assert.ok(fake.queued().some((s) => s.mailboxId === SENDER_NEEDLES['the id of the alert mailbox']));

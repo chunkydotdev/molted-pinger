@@ -500,3 +500,19 @@ test('the mailbox setup made for subscribers is deleted in Molted: doctor says s
     assert.equal(w.fake.mailboxes.filter((m) => !m.deleted).length, 1);
   } finally { await w.cleanup(); }
 });
+
+test('a key that may send and may not read the mailbox list: setup and doctor still find the sender, and claim nothing they cannot see', async () => {
+  const w = await world({ subscribers: null });
+  try {
+    w.brought();
+    w.fake.mailboxListDenied = true;
+    const a = await w.setup();
+    assert.equal(a.exitCode, 0, JSON.stringify(a.report.steps, null, 1));
+    assert.equal(a.step('alert_sender')!.status, 'done');
+    assert.match(a.step('alert_sender')!.why, /pinger@agent\.molted\.email/);
+    assert.doesNotMatch(a.step('alert_sender')!.why, /shared domain|is verified|with no sender name/);
+    assert.equal(w.fake.queued().find((s) => s.templateId === '_pinger-test')!.mailboxId, w.fake.mailboxId);
+    assert.equal((await w.doctor()).step('alert_sender')!.status, 'done');
+    assert.deepEqual(w.mailboxWrites(), []);
+  } finally { await w.cleanup(); }
+});

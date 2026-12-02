@@ -1,0 +1,29 @@
+{
+  "alertTo": "you@your-real-address.example",
+  "mailbox": "alerts@updates.example.com",
+  "public": {
+    "title": "Acme status",
+    "pageUrl": "https://status.example.com/",
+    "subscribers": {
+      "enabled": true,
+      "mailbox": "status@updates.example.com",
+      "senderName": "Acme status"
+    }
+  },
+  "checks": [
+    {
+      "id": "website",
+      "name": "Website",
+      "url": "https://example.com/",
+      "public": { "name": "Website" }
+    },
+    {
+      "id": "api-health",
+      "name": "API health",
+      "url": "https://api.example.com/health",
+      "headers": { "Authorization": "Bearer ${env:API_HEALTH_TOKEN}" },
+      "expect": { "status": [200], "bodyIncludes": "ok" },
+      "public": { "name": "API", "group": "Platform" }
+    }
+  ]
+}

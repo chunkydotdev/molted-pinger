@@ -20,6 +20,7 @@ import { SUBSCRIBERS_KEY, confirmationContent, noticeHealth, subscriberSetup, ty
 /** The event Molted records when an address is subscribed to a double opt-in list and has to confirm. */
 export const PENDING_EVENT = 'list.subscribe.pending';
 
+const CONFIRM_PREFIX = 'pinger-confirm';
 const RERUN = `Run \`${SETUP_COMMAND}\` again. It creates what is missing and never makes a second copy.`;
 
 class SetupProblem extends Error {
@@ -54,19 +55,39 @@ function journeyFits(j: JourneyInfo, listId: string): boolean {
   return j.triggerEvent === PENDING_EVENT && j.triggerConditions.listId === listId;
 }
 
+function sendStep(j: JourneyInfo, template: { id: string; slug: string }): JourneyInfo['steps'][number] | null {
+  return j.steps.find((s) => s.type === 'send' && (s.templateId === template.slug || s.templateId === template.id)) ?? null;
+}
+
 function sendStepOf(j: JourneyInfo, template: { id: string; slug: string }): boolean {
-  return j.steps.some((s) => s.type === 'send' && (s.templateId === template.slug || s.templateId === template.id));
+  return sendStep(j, template) !== null;
+}
+
+/**
+ * Which mailbox the confirmation email is to come from. `mailboxId` null means the step
+ * names none and Molted sends from the default of the workspace. Leaving the whole thing out
+ * means "do not look at the step's mailbox", which is what an earlier version did.
+ */
+export interface ConfirmationSender {
+  mailboxId: string | null;
+}
+
+function fromRightMailbox(j: JourneyInfo, template: { id: string; slug: string }, sender: ConfirmationSender | undefined): boolean {
+  if (!sender) return true;
+  const step = sendStep(j, template);
+  return step !== null && step.mailboxId === sender.mailboxId;
 }
 
 /**
  * Create, find or repair the four things, and store their ids. Every run reads what exists
  * first and creates only what is missing, so it can be run as often as you like.
  */
-export async function ensureSubscriberSetup(client: MoltedClient, config: Config, store: Store, now: number): Promise<Step> {
+export async function ensureSubscriberSetup(client: MoltedClient, config: Config, store: Store, now: number, sender?: ConfirmationSender): Promise<Step> {
   const pub = config.public!;
   const sub = pub.subscribers;
   const stored = subscriberSetup(store);
   const made: string[] = [];
+  const changed: string[] = [];
   try {
     // 1. The list. An archived list cannot be brought back, so it counts as missing.
     let list = stored ? await client.getList(stored.listId) : null;
@@ -137,8 +158,23 @@ export async function ensureSubscriberSetup(client: MoltedClient, config: Config
         await client.setJourneyStatus(journey.id, 'paused');
         journey = { ...journey, status: 'paused' };
       }
-      await client.addJourneySendStep(journey.id, slug, 'pinger-confirm');
+      await client.addJourneySendStep(journey.id, slug, CONFIRM_PREFIX, sender?.mailboxId ?? null);
       made.push('the journey step that sends the confirmation');
+    } else if (!fromRightMailbox(journey, template, sender)) {
+      // The owner changed the subscriber address, or this journey is from before a step could
+      // name its mailbox. The step is pointed at the right one. Molted refuses that on an
+      // active journey, so it is paused for the moment the change takes.
+      const wasActive = journey.status === 'active';
+      if (wasActive) {
+        await client.setJourneyStatus(journey.id, 'paused');
+        journey = { ...journey, status: 'paused' };
+      }
+      await client.setJourneySendStep(journey.id, sendStep(journey, template)!.id, slug, CONFIRM_PREFIX, sender!.mailboxId);
+      changed.push('Changed the sender of the confirmation email to the mailbox subscriber mail is sent from.');
+      if (wasActive) {
+        await client.setJourneyStatus(journey.id, 'active');
+        journey = { ...journey, status: 'active' };
+      }
     }
 
     // 4. Its activation, then one read to see that all of it is really there.
@@ -147,12 +183,12 @@ export async function ensureSubscriberSetup(client: MoltedClient, config: Config
       made.push('the activation of the journey');
     }
     const check = await client.getJourney(journey.id);
-    if (!check || check.status !== 'active' || !journeyFits(check, list.id) || !sendStepOf(check, template)) {
+    if (!check || check.status !== 'active' || !journeyFits(check, list.id) || !sendStepOf(check, template) || !fromRightMailbox(check, template, sender)) {
       throw new SetupProblem('The journey that sends the confirmation email is not active after setup tried to make it so.', RERUN);
     }
 
     store.setMeta(SUBSCRIBERS_KEY, { listId: list.id, listName: list.name, templateId: template.id, templateSlug: slug, journeyId: journey.id, at: stored?.at ?? now } satisfies SubscriberSetup);
-    const what = made.length === 0 ? 'Nothing had to be created.' : `Created ${made.join(', ')}.`;
+    const what = [made.length > 0 ? `Created ${made.join(', ')}.` : changed.length === 0 ? 'Nothing had to be created.' : '', ...changed].filter(Boolean).join(' ');
     return { id: 'subscribers', status: 'done', owner: 'agent', why: `The list "${list.name}" requires double opt-in, and an active journey sends the confirmation email. ${what}` };
   } catch (err) {
     if (err instanceof SetupProblem) return { id: 'subscribers', status: 'error', owner: 'agent', why: err.message, do: err.fix };
@@ -172,7 +208,7 @@ export interface SubscriberReport {
 }
 
 /** The read-only check for `doctor`: the four things, the two counts and the notice queue. GET requests only. */
-export async function checkSubscriberSetup(client: MoltedClient | null, config: Config, store: Store | null, now: number): Promise<{ steps: Step[]; report: SubscriberReport | null }> {
+export async function checkSubscriberSetup(client: MoltedClient | null, config: Config, store: Store | null, now: number, sender?: ConfirmationSender): Promise<{ steps: Step[]; report: SubscriberReport | null }> {
   const stored = store ? subscriberSetup(store) : null;
   if (!store || !stored) {
     return { steps: [{ id: 'subscribers', status: 'error', owner: 'agent', why: 'Subscribers are switched on in the config, but setup has not created the list, the confirmation template and the journey yet. The page shows no subscribe box.', do: RERUN }], report: null };
@@ -225,7 +261,9 @@ export async function checkSubscriberSetup(client: MoltedClient | null, config: 
 
     const journey = await client.getJourney(stored.journeyId);
     const fits = journey !== null && journeyFits(journey, stored.listId) && sendStepOf(journey, { id: stored.templateId, slug: stored.templateSlug });
-    steps.push(fits
+    steps.push(fits && journey !== null && !fromRightMailbox(journey, { id: stored.templateId, slug: stored.templateSlug }, sender)
+      ? { id: 'subscriber_journey', status: 'error', owner: 'agent', why: 'The journey would send the confirmation email from another mailbox than the one subscriber mail is sent from. It was set up before the sender changed.', do: RERUN }
+      : fits
       ? { id: 'subscriber_journey', status: 'done', owner: 'agent', why: 'A journey sends the confirmation email when someone subscribes to the list.' }
       : { id: 'subscriber_journey', status: 'error', owner: 'agent', why: `${journey ? 'The journey no longer sends the confirmation email for this list.' : 'The journey that sends the confirmation email is gone from Molted.'} ${nobody}`, do: RERUN });
     if (journey) {

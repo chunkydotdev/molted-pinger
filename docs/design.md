@@ -58,6 +58,7 @@ Written by the agent. Validated on load, with errors that name the field.
 - `remindEveryMinutes` is at least 15, or 0 for no reminders. Under 15 minutes
   a reminder would run into Molted's 10 minute cooldown.
 - `limits.maxEmailsPerDay` is 1 to 1000.
+- `mailbox` (optional) is the address alerts are sent from. See "Senders".
 - An unknown field is an error, at every level. A typo such as `failafter`
   must not silently fall back to the default.
 - **What is safe to show.** Each check has a `displayUrl`: the url as written
@@ -257,7 +258,8 @@ The steps of `setup`:
    to `molted-pinger`, so alerts still show the tool as the sender. Its
    address comes from the person's name. A failed rename never fails setup
    and is tried again on the next run. A workspace that came with
-   `MOLTED_API_KEY` is never renamed.
+   `MOLTED_API_KEY` is never renamed. Which mailbox sends what, and what
+   else `setup` may create, is in "Senders".
 2. `GET /v1/agent/setup`. If the plan step blocks: `activate-free` when
    billing status offers it, otherwise `POST /v1/agent/login-token` and report
    what the developer has to do (open the take-over email, or open a claim
@@ -1370,6 +1372,9 @@ creates four things when subscribers are on, after the plan step:
 Their ids are stored in the `meta` table under `subscribers`. The page shows
 the box, and updates are queued for notices, only when that row exists.
 
+The send step also names the mailbox the confirmation comes from, and all
+four are created only when that mailbox can be used. See "Senders".
+
 Every run reads first and creates only what is missing:
 
 - The list is found by its stored id, then by its name. An archived list
@@ -1954,6 +1959,297 @@ reasons. No function that logs takes an address.
 - One mail to the owner is not sent: nothing tells the owner by email that
   notices are waiting for days. The page and `doctor` say it.
 - The private status page shows nothing about subscribers yet.
+
+## Senders
+
+Two mailboxes can be involved, and each has one job.
+
+- **The alert sender** sends the owner's alerts. Its threads are the ones
+  the reply commands are read from.
+- **The subscriber sender** sends the confirmation email and the notices.
+
+Before this, everything left from "the first active mailbox the setup read
+lists", and on a workspace the pinger signed up that mailbox was named
+`molted-pinger`. A product's subscribers then got mail from
+"molted-pinger", and what they wrote back landed in the mailbox whose
+threads carry the owner's commands. The command reader takes only the
+owner, in an incident's own thread, so that was never a hole. Stranger mail
+still does not belong there.
+
+### Config
+
+| Field | When absent |
+|---|---|
+| `mailbox` | The default mailbox of the workspace |
+| `public.subscribers.mailbox` | On a workspace the pinger signed up, a mailbox `setup` creates from the page title. On a workspace that came with `MOLTED_API_KEY`, the alert sender |
+| `public.subscribers.senderName` | `public.title` |
+
+Each address is one plain address, kept lowercase, and an error names the
+field. `${env:NAME}` is not resolved in them: a sender address is not a
+secret, and a value from the environment would be treated as one. A config
+without the fields loads as before and sends as before.
+
+`senderName` is not in the issue. It exists because Molted can refuse a
+sender name on its shared domain, and the answer to that must not be
+"change the title of your page".
+
+### Which mailbox, the same on every run
+
+`src/senders.ts` chooses, from the mailbox list (`GET /v1/agent/mailboxes`).
+
+- An address the config names is found by address, without regard to case.
+- **The default is the mailbox Molted marks with `isDefault`.** That mark is
+  on the one mailbox a send without a mailbox really leaves from: the one
+  somebody chose, while it is active, else the oldest active one. When no
+  active mailbox carries a mark, the pinger takes the oldest active one
+  itself, by creation time and then by id. It never takes "the first one
+  listed". A test runs every order a list of four can come in.
+- A key that may not read the mailbox list (403) still gets the mailboxes
+  the setup answer names, which come oldest first and without a mark. So an
+  install whose key can only send keeps sending.
+- The subscriber sender is the address the config names, else the mailbox
+  `setup` made for the page (stored under `senders` in the `meta` table),
+  else the alert sender.
+
+The running monitor reads the list at most once a minute, so a mailbox
+`setup` creates or a default the owner changes is picked up without a
+restart. A change to the config needs a restart, as every config change
+does.
+
+**One behaviour changes for an existing install.** On a workspace with
+several mailboxes where somebody chose a default that is not the oldest
+one, alerts now leave from that default and no longer from the oldest
+mailbox. That is what the field's absence is documented to mean, and
+`doctor` shows the address. An install with one mailbox, which is every
+install the pinger signed up, sends exactly as before.
+
+### Nothing is sent from another mailbox instead
+
+A sender that cannot be used is a problem to report. It is never a reason
+to use a different mailbox, in `setup` or in the running monitor.
+
+- The config names an address that does not exist, or one that is not
+  active: the monitor asks Molted for nothing. An alert stays in the outbox
+  and the notice queue stops (`molted_blocked`), each with a message that
+  names the address, and both go on by themselves once the mailbox can
+  send.
+- The mailbox is active and its domain is not verified: Molted blocks the
+  send with `sender_domain_not_verified`. That reason is now one the
+  outbox waits out. Before, it would have failed the alert for good.
+- Molted itself does the same: a send from a mailbox that cannot send is
+  blocked, not rerouted.
+
+The price is that a mistake in either field holds mail back until someone
+looks. `doctor` shows it, and so does the outbox step. The other choice,
+quietly sending a product's notices from an operator's private mailbox, is
+worse, because nobody would look.
+
+### What setup creates
+
+`setup` is still the only thing that creates anything, and it reads before
+it writes.
+
+1. **A mailbox the config names and Molted does not have**, on any
+   workspace. The alert mailbox gets the sender name `molted-pinger`, the
+   subscriber mailbox gets `senderName`.
+2. **The mailbox for the page**, when `public.subscribers.mailbox` is absent
+   and the pinger signed the workspace up. Its address is on Molted's
+   shared domain, with a local part made from the page title (`Acme status`
+   becomes `acme-status`). Addresses there are unique across all of Molted,
+   so when that one is taken, `setup` uses the same local part with six
+   hex characters derived from the workspace's oldest mailbox. Both
+   candidates are the same on every run, and the mailbox is found again by
+   its stored id and then by either address. A lost database never leads
+   to a second mailbox.
+
+It creates nothing else. In particular it creates nothing on a domain that
+is not verified. Molted would accept the create and return a mailbox in
+the state `provisioning` that cannot send and still counts toward the
+plan's limit, so `setup` reads the domain list first and stops.
+
+`setup` then reports one step per sender, `alert_sender` and
+`subscriber_sender`, each with the address, the sender name and what was
+created. A step that is not `done`:
+
+| Case | Status, owner, exit code |
+|---|---|
+| The domain is not added to the workspace, or not verified | `blocked`, human, 2. The DNS records and the plan are the developer's |
+| The mailbox exists and is `provisioning` or `paused` | `blocked`, human, 2. The pinger never activates or resumes a mailbox |
+| The plan's mailbox limit | `blocked`, human, 2, with Molted's own sentence |
+| Molted refuses the sender name | `error`, agent, 1 |
+| The key may not create mailboxes, or the address is taken | `error`, agent, 1 |
+| Molted could not be asked | `error`, agent, 1 |
+| Both senders are one mailbox | `warning`, exit code unchanged |
+
+When the subscriber sender cannot be used, `setup` does not create or
+repair the list, the template and the journey. A subscribe box whose
+confirmation would come from the wrong sender is worse than no box. When
+the alert sender cannot be used, no test alert is sent.
+
+A mailbox the config names gets a test alert of its own, once: the key of
+the test alert then includes the mailbox id. A new sender is a new path to
+the inbox and deserves one look. An install without the field keeps its
+old key and gets no second test alert.
+
+### A refused sender name
+
+On its shared domain Molted screens sender names. On a create it does not
+refuse: it creates the mailbox with its own local part as the name and says
+so in `displayNameWarning`. On an update it answers 400. Neither says which
+word was the problem, and Molted's list is not public.
+
+So `setup` cannot know beforehand, and after a create the mailbox exists
+with a name nobody asked for. It reports an `error` step that quotes the
+name, says what the mailbox is called for now, and names the word only when
+it is one of the eight the public reference gives as examples. Otherwise it
+says that Molted does not say. It never reports `done`, on this run or a
+later one, until a name is accepted. The rest of the subscriber setup still
+runs: the address is the one the owner asked for and the name is degraded
+in plain sight.
+
+### The confirmation email
+
+The confirmation is sent by a journey in Molted, not by the pinger. A
+journey's send step can name its mailbox (`config.mailboxId`, see
+`docs/molted-lists-notes.md`), and a step that names none sends from the
+default of the workspace. So the step names the subscriber sender, and the
+confirmation and the notices come from the same address.
+
+**The pinger never changes the default mailbox of a workspace**, signed up
+or brought. With the step able to name its mailbox there is nothing a
+changed default would add, and a default redirects every send in the
+workspace that names no mailbox, which is far more than the pinger's own.
+
+While alerts and subscriber mail both follow the workspace default (a
+brought workspace with neither field set), the step names no mailbox
+either, so all three follow the default together and nothing is written to
+a journey that already exists. In every other case the step names the
+subscriber mailbox by id.
+
+A step that names a mailbox which is gone or paused fails in Molted and
+sends nothing. `doctor` checks that the step names the mailbox subscriber
+mail is sent from and reports an error when it does not.
+
+An install from before this (a journey whose step names no mailbox) keeps
+working. On a workspace the pinger signed up, `doctor` shows a warning
+that both senders share a mailbox, and the next `setup` creates the page's
+mailbox and points the existing step at it. Molted refuses a change to a
+step of an active journey, so the journey is paused for that one call and
+made active again.
+
+### A workspace the pinger did not sign up is never touched
+
+"Signed up by the pinger" means the key comes from `data/credentials.json`.
+A key in `MOLTED_API_KEY` means the workspace is somebody's own.
+
+The pinger sends a mailbox exactly two kinds of write. A create, for an
+address the config names (any workspace) or for the page's mailbox (a
+signed-up workspace only). And a sender name, to a mailbox `setup` created
+itself (its id is in `senders.created`) and to the first mailbox of a
+workspace it signed up, once, as before. It never sends `isDefault`,
+`status` or `address`.
+
+The four facts for this rule (`test/sender-setup.test.ts`, "a workspace
+that came with MOLTED_API_KEY is never renamed, never re-defaulted, and
+gets no mailbox the config does not name"):
+
+1. *Driven to fail.* Three times. With every mailbox treated as one setup
+   made, the test failed on the rename of a mailbox with a name of its own.
+   With every workspace treated as signed up, it failed on the created
+   mailbox. With the lookup before a create removed, it failed on a second
+   create. The fake records every `POST` and `PATCH` to a mailbox, and the
+   test asserts that the record is empty and that address, name, status and
+   chosen default of every mailbox are what they were.
+2. *No branch.* Nothing in the source sends `isDefault`, so "never
+   re-defaulted" has no branch to drive. It is covered only by the empty
+   write record, which the rename case shows does catch a `PATCH`. A
+   mailbox-scoped key, and a workspace reached through both
+   `MOLTED_API_KEY` and a leftover `credentials.json`, are not tested. The
+   second is treated as brought, because the environment wins.
+3. *Share of cases.* The test covers the two shapes that matter: no sender
+   field set, and both fields naming mailboxes that exist. A brought
+   workspace where the config names a mailbox that does not exist is a
+   different rule (it is created) with a test of its own. Everything is
+   against the fake. No brought production workspace has been run.
+4. *What invalidates it.* A new write to a mailbox anywhere in the source.
+   A change to how "signed up" is decided. A Molted that changes a mailbox
+   as a side effect of a read or of a journey write, which the fake does
+   not model. A workspace the pinger signed up that the developer then
+   fills with mailboxes of their own: the one-time rename has already
+   happened by then, and the page's mailbox is still created there.
+
+### Changing an address later
+
+The owner verifies a domain and sets one or both fields.
+
+- **Alerts.** A thread decides its mailbox in Molted: a send with a
+  `threadId` leaves from the thread's mailbox whatever the config says. So
+  an open incident stays in the old mailbox, its replies are read there
+  (the reader goes by thread id, not by mailbox) and its recovery is sent
+  there. The next incident starts in the new mailbox.
+- **A thread that was not found yet.** Molted does not return a thread id
+  for a send, so the pinger looks the thread up by subject. It remembers
+  the mailboxes alerts have left from (`alert_mailboxes` in `meta`, the
+  newest first, at most eight) and looks in each, so an alert sent just
+  before the switch still finds its thread.
+- **Notices.** A queued notice has no mailbox until it is sent. After the
+  restart the rest of a queue leaves from the new mailbox.
+- **Nothing twice.** The dedupe key of an alert and of a notice does not
+  contain the mailbox, and Molted compares keys across the whole
+  workspace.
+- **The confirmation.** `setup` points the journey step at the new
+  mailbox.
+
+Tested: the alert switch with an open incident, the thread that is found
+late, the notice queue across a switch, and `setup` across a switch and
+back.
+
+### Doctor
+
+`doctor` shows `alert_sender` always and `subscriber_sender` when
+subscribers are on, with GET requests only. Each says the address, the
+sender name, and that the mailbox is active and on the shared domain or on
+a verified domain of the workspace.
+
+Two things must never read alike. "Molted could not be asked which mailbox
+sends your alerts, or whether it can send" is an `error` for the agent
+with "try again". "Molted says X cannot send" is `blocked` for the
+developer, with the reason Molted gave: paused, provisioning, or a domain
+that is pending, failed or not among the workspace's domains. The domain
+list is read only for a mailbox on a custom domain, and when it cannot be
+read that is "could not be asked" for exactly that sender.
+
+`doctor` cannot see whether a reply reaches a mailbox on the developer's
+own domain. That depends on the domain's incoming mail record. It says so
+under `notChecked` when `mailbox` is set.
+
+### Privacy
+
+The alert mailbox's address is the owner's. The subscriber mailbox's
+address is visible to subscribers in their mail, and still has no place on
+the page. Neither address, neither mailbox id, the remembered earlier
+mailbox and the sender name are planted in `test/public-leak.test.ts`,
+with the send error that quotes the address stored at the time the page is
+read. The guard was seen to fail with the address added to the page title.
+The public model has no field for any of them.
+
+### Decisions the issue left open
+
+- `senderName` as a third field, for the reason above.
+- The alert mailbox the pinger creates is named `molted-pinger`, on any
+  workspace. It is the pinger's mailbox and the name says what sends.
+- A mailbox `setup` created follows a changed title or `senderName`. One
+  it did not create keeps its name, and the step shows that name.
+- When the two fields name the same address, that is allowed and is the
+  same warning as sharing by default.
+- A refusal at the plan's limit and a refusal for a missing scope are both
+  a 403. They are told apart by the words of Molted's message. Whatever the
+  words, Molted's sentence is passed on.
+- The numbers per plan are written into one `do` text and into the docs.
+  They are Molted's and can change. Molted's own sentence is always shown
+  beside them.
+- No domain commands. Adding a domain is a paid decision with DNS work
+  that belongs to the developer, and Molted's app and CLI already do it.
 
 ## History and rollups
 

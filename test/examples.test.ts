@@ -19,8 +19,8 @@ function envFor(text: string): Record<string, string> {
 
 const EXAMPLES = readdirSync(ROOT).filter((f) => /^pinger\.config.*\.example\.json$/.test(f)).sort();
 
-test('the repository has the two example configs this test is about', () => {
-  assert.deepEqual(EXAMPLES, ['pinger.config.example.json', 'pinger.config.public.example.json']);
+test('the repository has the three example configs this test is about', () => {
+  assert.deepEqual(EXAMPLES, ['pinger.config.example.json', 'pinger.config.own-domain.example.json', 'pinger.config.public.example.json']);
 });
 
 for (const name of EXAMPLES) {
@@ -38,7 +38,17 @@ test('the plain example publishes nothing, and the public one uses every field u
   const loaded = loadConfig(join(ROOT, 'pinger.config.public.example.json'), { API_HEALTH_TOKEN: 'x' }).public!;
   // The example is the reference: a field the parser knows and the example lacks fails here.
   assert.deepEqual(Object.keys(raw.public).sort(), Object.keys(loaded).sort());
-  assert.deepEqual(Object.keys(raw.public.subscribers).sort(), Object.keys(loaded.subscribers).sort());
+  // All but the two sender fields. They name a mailbox on a domain the owner has verified in
+  // Molted, and a copied example must not make `setup` wait for a domain nobody owns. They
+  // have an example of their own.
+  const SENDER_FIELDS = ['mailbox', 'senderName'];
+  assert.deepEqual(Object.keys(raw.public.subscribers).sort(), Object.keys(loaded.subscribers).filter((k) => !SENDER_FIELDS.includes(k)).sort());
+  assert.equal(loaded.subscribers.mailbox, null);
+  const own = loadConfig(join(ROOT, 'pinger.config.own-domain.example.json'), { API_HEALTH_TOKEN: 'x' });
+  assert.equal(own.mailbox, 'alerts@updates.example.com');
+  assert.equal(own.public!.subscribers.mailbox, 'status@updates.example.com');
+  assert.equal(own.public!.subscribers.senderName, 'Acme status');
+  assert.notEqual(own.mailbox!.split('@')[1], new URL(own.public!.pageUrl!).hostname, 'the mail domain and the name of the page are different names');
   assert.equal(loaded.logo!.contentType, 'image/svg+xml', 'the example logo is a real file in the repository');
   // The whole theme: every named setting but the two font files, which would need a font in the repository.
   const theme = (raw.public as unknown as { theme: Record<string, unknown> }).theme;

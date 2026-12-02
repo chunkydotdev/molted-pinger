@@ -8,6 +8,7 @@ import { CLI_COMMAND, SETUP_COMMAND } from './commands.ts';
 import { ConfigError, REAL_ALERT_TO, configWarnings, loadConfig, reservedMailDomain, unreadAddressText, type Config } from './config.ts';
 import { DEFAULT_BASE_URL, MoltedClient, MoltedError, mailboxFromSetup, resolveBaseUrl, type SetupAnswer } from './molted.ts';
 import { alertingHealth, sendTestAlert } from './notifier.ts';
+import { SENDER_NAME, checkSenders, ensureSenders } from './sender-setup.ts';
 import { Store } from './store.ts';
 import { checkSubscriberSetup, ensureSubscriberSetup, type SubscriberReport } from './subscriber-setup.ts';
 import { subscribersEnabled } from './subscribers.ts';
@@ -48,8 +49,7 @@ interface Credentials {
   senderNamed?: boolean;
 }
 
-/** What the recipient sees as the sender of an alert. */
-export const SENDER_NAME = 'molted-pinger';
+export { SENDER_NAME };
 
 /**
  * The name for a sign-up. Molted uses it for the account, the workspace and the
@@ -375,26 +375,35 @@ async function setupPass(opts: SetupOptions): Promise<{ report: SetupReport; exi
   // test alert goes to, and whether subscribers are on. Nothing is done on a guess.
   if (opts.configError) return finish(client);
 
-  // 2b. Subscribers of the public page, only when the owner switched them on.
-  if (opts.config && subscribersEnabled(opts.config)) {
-    const store = new Store(join(opts.dataDir, 'pinger.db'));
-    try {
-      steps.push(await ensureSubscriberSetup(client, opts.config, store, Date.now()));
-    } finally {
-      store.close();
+  // 2b. The senders, and the subscribers of the public page when the owner switched them on.
+  // The subscriber list is set up only when its sender can be used: a subscribe box whose
+  // confirmation would come from another mailbox is worse than no box.
+  const wantSubscribers = opts.config !== null && opts.config !== undefined && subscribersEnabled(opts.config);
+  const store = wantSubscribers ? new Store(join(opts.dataDir, 'pinger.db')) : null;
+  let mailboxId: string | null = null;
+  try {
+    const senders = await ensureSenders(client, { config: opts.config ?? null, store, signedUp: resolved.source === 'file' });
+    steps.push(...senders.steps);
+    mailboxId = senders.alert?.id ?? null;
+    if (wantSubscribers && store && senders.subscriber) {
+      steps.push(await ensureSubscriberSetup(client, opts.config!, store, Date.now(), { mailboxId: senders.subscriberStepMailboxId }));
     }
+  } finally {
+    store?.close();
   }
 
-  // 3. One test alert. The dedupe key is derived from the address, so re-running setup never sends a second one.
+  // 3. One test alert. The dedupe key is derived from the address, so re-running setup never
+  // sends a second one. A mailbox the config names gets a test alert of its own, once: a new
+  // sender is a new path to the inbox.
   const to = opts.alertTo ?? opts.email;
-  const mailboxId = mailboxFromSetup(setup);
   if (!to) {
     steps.push({ id: 'test_alert', status: 'todo', owner: 'agent', why: 'No address to send the test alert to.', do: 'Run setup again with --email, or run test-alert once pinger.config.json exists.' });
   } else if (!mailboxId) {
-    steps.push({ id: 'test_alert', status: 'error', owner: 'agent', why: 'Molted lists no active mailbox for this key.', do: 'Run doctor for details.' });
+    // The alert sender step above says why. No test alert leaves from another mailbox.
   } else {
     try {
-      const key = `setup-${createHash('sha256').update(to.toLowerCase()).digest('hex').slice(0, 12)}`;
+      const sender = opts.config?.mailbox ? `|${mailboxId}` : '';
+      const key = `setup-${createHash('sha256').update(to.toLowerCase() + sender).digest('hex').slice(0, 12)}`;
       const answer = await sendTestAlert(client, to, mailboxId, key);
       // Molted takes a send to a reserved address like any other. Nobody reads it, and saying
       // "sent" alone would pass that off as a working alert path.
@@ -495,6 +504,7 @@ export async function runDoctor(opts: DoctorOptions): Promise<{ report: DoctorRe
 
   let alerting: DoctorReport['alerting'] = null;
   let subscribers: SubscriberReport | null | undefined;
+  let sendersChecked = false;
   const wantSubscribers = config !== null && subscribersEnabled(config);
   const doctorClient = resolved ? new MoltedClient({ baseUrl: resolveBaseUrl(opts.env), apiKey: resolved.apiKey }) : null;
   const dbPath = join(opts.dataDir, 'pinger.db');
@@ -516,14 +526,23 @@ export async function runDoctor(opts: DoctorOptions): Promise<{ report: DoctorRe
           ? { id: 'outbox', status: 'warning', owner: 'agent', why: [`${alerting.outboxDepth} emails are waiting in the outbox.`, alerting.lastError ? `Last send problem at ${alerting.lastError.at}. ${alerting.lastError.message}.` : '', alerting.capReached ? 'The daily email limit is reached, so alerts are paused until midnight UTC.' : ''].filter(Boolean).join(' '), do: 'Waiting emails are retried on their own. A problem that stays needs a look at the Molted steps above.' }
           : { id: 'outbox', status: 'done', owner: 'agent', why: `Nothing is waiting in the outbox. ${alerting.sentToday} of ${alerting.maxEmailsPerDay} emails sent today.` });
       }
-      if (config && wantSubscribers) {
-        const checked = await checkSubscriberSetup(doctorClient, config, store, Date.now());
-        steps.push(...checked.steps);
-        subscribers = checked.report;
+      if (config) {
+        const senders = await checkSenders(doctorClient, config, store, { signedUp: resolved?.source === 'file' });
+        steps.push(...senders.steps);
+        sendersChecked = true;
+        if (wantSubscribers) {
+          const checked = await checkSubscriberSetup(doctorClient, config, store, Date.now(), senders.subscriberStepMailboxId === undefined ? undefined : { mailboxId: senders.subscriberStepMailboxId });
+          steps.push(...checked.steps);
+          subscribers = checked.report;
+        }
       }
     } finally {
       store.close();
     }
+  }
+  if (config && !sendersChecked) {
+    const senders = await checkSenders(doctorClient, config, null, { signedUp: resolved?.source === 'file' });
+    steps.push(...senders.steps);
   }
   if (config && wantSubscribers && subscribers === undefined) {
     const checked = await checkSubscriberSetup(doctorClient, config, null, Date.now());
@@ -544,7 +563,8 @@ export async function runDoctor(opts: DoctorOptions): Promise<{ report: DoctorRe
       ...(subscribers !== undefined ? { subscribers } : {}),
       // Doctor never claims more than it looked at.
       notChecked: [
-        ...(wantSubscribers ? ['whether a confirmation email reaches an inbox and its button works (subscribe with an address of your own and look)'] : []),'whether an alert email reaches the inbox (run test-alert and look)', 'the Cloudflare Tunnel, if you use one (open the public hostname yourself)'],
+        ...(wantSubscribers ? ['whether a confirmation email reaches an inbox and its button works (subscribe with an address of your own and look)'] : []),
+        ...(config?.mailbox ? ['whether a reply to an alert reaches the mailbox the config names (a mailbox on your own domain gets replies only when the incoming mail of that domain goes to Molted, so reply to the test alert and look for the reply in that mailbox in the Molted app)'] : []),'whether an alert email reaches the inbox (run test-alert and look)', 'the Cloudflare Tunnel, if you use one (open the public hostname yourself)'],
     },
     exitCode,
   };

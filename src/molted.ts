@@ -150,13 +150,46 @@ export interface JourneyInfo {
   status: string;
   triggerEvent: string;
   triggerConditions: Record<string, unknown>;
-  steps: Array<{ id: string; order: number; type: string; templateId: string | null }>;
+  /** `mailboxId` is the mailbox a send step names. Null means it names none and sends from the workspace default. */
+  steps: Array<{ id: string; order: number; type: string; templateId: string | null; mailboxId: string | null }>;
 }
 
-const str = (v: unknown): string => (typeof v === 'string' ? v : '');
-const strOrNull = (v: unknown): string | null => (typeof v === 'string' ? v : null);
+/** A mailbox of the workspace, as far as the pinger reads it. */
+export interface MailboxInfo {
+  id: string;
+  address: string;
+  /** What a recipient sees beside the address. */
+  displayName: string | null;
+  /** `active` can send. `provisioning` waits for its domain. `paused` was stopped by a person or by Molted. */
+  status: string;
+  /** True on the one mailbox a send without a mailbox goes out from right now. */
+  isDefault: boolean;
+  /** On Molted's shared domain, where sender names are screened. */
+  isSharedDomain: boolean;
+  /** Empty when the answer carried none. */
+  createdAt: string;
+  /**
+   * True when this came from the setup answer and not from the mailbox list: only the id,
+   * the address and the status are known then. Its domain and its sender name are not.
+   */
+  partial?: boolean;
+}
+export interface DomainInfo {
+  id: string;
+  domain: string;
+  status: string;
+}
+
+function toMailbox(v: unknown): MailboxInfo | null {
+  const d = obj(v);
+  if (typeof d.id !== 'string' || !d.id || typeof d.address !== 'string' || !d.address) return null;
+  return { id: d.id, address: d.address, displayName: strOrNull(d.displayName), status: str(d.status), isDefault: d.isDefault === true, isSharedDomain: d.isSharedDomain === true, createdAt: str(d.createdAt) };
+}
+
+function str(v: unknown): string { return typeof v === 'string' ? v : ''; }
+function strOrNull(v: unknown): string | null { return typeof v === 'string' ? v : null; }
 const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
-const obj = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {});
+function obj(v: unknown): Record<string, unknown> { return v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {}; }
 
 function toList(v: unknown): ListInfo | null {
   const d = obj(v);
@@ -268,6 +301,34 @@ export class MoltedClient {
   /** Sets the display name recipients see as the sender. An agent key may do this (skill.md, mailbox rules). */
   async renameMailbox(id: string, displayName: string): Promise<void> {
     await this.call('PATCH', `/v1/agent/mailboxes/${encodeURIComponent(id)}`, { body: { displayName } });
+  }
+
+  /**
+   * Every mailbox the key can see, in the order Molted lists them. Throws when Molted cannot
+   * be asked or answers with anything but a list, so "could not look" is never an empty list.
+   */
+  async listMailboxes(): Promise<MailboxInfo[]> {
+    const { data } = await this.call('GET', '/v1/agent/mailboxes');
+    if (!Array.isArray(data)) throw new MoltedError('Molted returned no mailbox list', 0, 'bad_mailboxes', null);
+    return data.map(toMailbox).filter((m): m is MailboxInfo => m !== null);
+  }
+
+  /**
+   * Create a mailbox. `displayNameWarning` is Molted's own sentence when it did not take the
+   * sender name and gave the mailbox another one. The mailbox exists either way.
+   */
+  async createMailbox(address: string, displayName: string): Promise<MailboxInfo & { displayNameWarning: string | null }> {
+    const { data } = await this.call('POST', '/v1/agent/mailboxes', { body: { address, displayName } });
+    const made = toMailbox(data);
+    if (!made) throw new MoltedError('Molted returned no mailbox', 0, null, null);
+    return { ...made, displayNameWarning: strOrNull(obj(data).displayNameWarning) };
+  }
+
+  /** The custom domains of the workspace. Throws when they cannot be read. */
+  async listDomains(): Promise<DomainInfo[]> {
+    const { data } = await this.call('GET', '/v1/agent/domains');
+    if (!Array.isArray(data)) throw new MoltedError('Molted returned no domain list', 0, 'bad_domains', null);
+    return data.map((r) => obj(r)).filter((r) => typeof r.domain === 'string' && r.domain).map((r) => ({ id: str(r.id), domain: (r.domain as string).toLowerCase(), status: str(r.status) }));
   }
 
   async billingStatus(): Promise<BillingStatus> {
@@ -413,7 +474,7 @@ export class MoltedClient {
     if (typeof d.id !== 'string' || !d.id) return null;
     const steps = Array.isArray(d.steps) ? d.steps.map((raw) => {
       const st = obj(raw);
-      return { id: str(st.id), order: num(st.step_order), type: str(st.step_type), templateId: strOrNull(obj(st.config).templateId) };
+      return { id: str(st.id), order: num(st.step_order), type: str(st.step_type), templateId: strOrNull(obj(st.config).templateId), mailboxId: strOrNull(obj(st.config).mailboxId) || null };
     }) : [];
     return { id: d.id, name: str(d.name), status: str(d.status), triggerEvent: str(d.trigger_event), triggerConditions: obj(d.trigger_conditions), steps };
   }
@@ -425,8 +486,14 @@ export class MoltedClient {
     return data.map((r) => obj(r)).filter((r) => typeof r.id === 'string').map((r) => ({ id: r.id as string, name: str(r.name), status: str(r.status), triggerEvent: str(r.trigger_event) }));
   }
 
-  async addJourneySendStep(id: string, templateId: string, dedupeKeyPrefix: string): Promise<void> {
-    await this.call('POST', `/v1/journeys/${encodeURIComponent(id)}/steps`, { body: { stepOrder: 1, stepType: 'send', config: { templateId, dedupeKeyPrefix, payload: {} } } });
+  /** `mailboxId` null leaves the mailbox out: the step then sends from the workspace default. */
+  async addJourneySendStep(id: string, templateId: string, dedupeKeyPrefix: string, mailboxId: string | null = null): Promise<void> {
+    await this.call('POST', `/v1/journeys/${encodeURIComponent(id)}/steps`, { body: { stepOrder: 1, stepType: 'send', config: { templateId, dedupeKeyPrefix, payload: {}, ...(mailboxId ? { mailboxId } : {}) } } });
+  }
+
+  /** Replace the config of a send step. Molted stores what it is given, whole, and refuses while the journey is active. */
+  async setJourneySendStep(id: string, stepId: string, templateId: string, dedupeKeyPrefix: string, mailboxId: string | null): Promise<void> {
+    await this.call('PATCH', `/v1/journeys/${encodeURIComponent(id)}/steps/${encodeURIComponent(stepId)}`, { body: { config: { templateId, dedupeKeyPrefix, payload: {}, ...(mailboxId ? { mailboxId } : {}) } } });
   }
 
   async setJourneyStatus(id: string, status: 'active' | 'paused'): Promise<void> {
@@ -434,7 +501,17 @@ export class MoltedClient {
   }
 }
 
-/** The first active mailbox the key may send from, from the setup answer. */
+/**
+ * The key's mailboxes as the setup answer lists them, oldest first. It carries no default
+ * mark, no sender name and no dates. Used only when the key may not read the mailbox list.
+ */
+export function mailboxesFromSetup(setup: SetupAnswer): MailboxInfo[] {
+  const boxes = setup.steps.find((s) => s.id === 'credentials')?.details?.mailboxes;
+  if (!Array.isArray(boxes)) return [];
+  return boxes.map((b) => toMailbox(b)).filter((m): m is MailboxInfo => m !== null).map((m) => ({ ...m, partial: true }));
+}
+
+/** The first active mailbox the key may send from, from the setup answer. Only the one-time rename after a sign-up uses this. */
 export function mailboxFromSetup(setup: SetupAnswer): string | null {
   const cred = setup.steps.find((s) => s.id === 'credentials');
   const boxes = cred?.details?.mailboxes;
