@@ -34,7 +34,15 @@ async function world(over: { mailbox?: string; subscribers?: Record<string, unkn
     config = parseConfig(raw, env);
     writeFileSync(configPath, JSON.stringify(raw));
   };
-  write();
+  // The fake is listening by now. A config that does not load must not leave it open, or the
+  // test file never ends.
+  try {
+    write();
+  } catch (err) {
+    await fake.close();
+    tmp.cleanup();
+    throw err;
+  }
   const w = {
     fake, env, dataDir, configPath,
     config: () => config,
