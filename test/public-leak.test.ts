@@ -665,3 +665,105 @@ test('subscriber addresses and the ids of the Molted list never reach a public s
     for (const e of ['subscribe_forwarded', 'subscribe_not_forwarded', 'notices_queued', 'notices_dropped', 'notice_send_failed', 'notice_blocked', 'budget_read_failed']) assert.ok(events.has(e), `the log has a ${e} line`);
   } finally { await s.done(); }
 });
+
+// ---- the two senders ---------------------------------------------------------------------
+// The alert mailbox is the owner's private address. The subscriber mailbox is seen by
+// subscribers in their mail, and still has no place on the page or in its JSON. Neither
+// address, neither mailbox id, and not the sender name the owner chose for subscriber mail.
+
+const SENDER_NEEDLES: Record<string, string> = {
+  'the alert mailbox address': 'zq-alerts@zq-ops.example.com',
+  'the subscriber mailbox address': 'zq-status@zq-mail.example.com',
+  'the id of the alert mailbox': 'zq-mbx-alerts-7c1e',
+  'the id of the subscriber mailbox': 'zq-mbx-status-90bd',
+  'the id of the mailbox the alerts left from before': 'zq-mbx-before-33fa',
+  'the sender name of subscriber mail': 'ZQ sender name',
+  'the domain of the alert mailbox': 'zq-ops.example.com',
+  'the domain of the subscriber mailbox': 'zq-mail.example.com',
+};
+
+test('the two sender addresses and their mailbox ids never reach a public surface', async () => {
+  const { ensureSenders } = await import('../src/sender-setup.ts');
+  const { ensureSubscriberSetup } = await import('../src/subscriber-setup.ts');
+  const { postForm, client } = await import('./subscribers-world.ts');
+  const checks = [
+    { id: 'api', name: 'API health', url: 'http://127.0.0.1:9/health', public: { name: 'API' } },
+    { id: 'web', name: 'Web internal', url: 'http://127.0.0.1:9/web', public: { name: 'Website' } },
+  ];
+  const h = await harness({
+    alertTo: 'zq-oncall@example.com', mailbox: SENDER_NEEDLES['the alert mailbox address'],
+    public: { title: 'Acme status', subscribers: { enabled: true, holdSeconds: 0, noticesPerHour: 1, mailbox: SENDER_NEEDLES['the subscriber mailbox address'], senderName: SENDER_NEEDLES['the sender name of subscriber mail'] } },
+    checks,
+  });
+  let server: Awaited<ReturnType<typeof startPublicServer>> | null = null;
+  try {
+    const { fake } = h;
+    fake.mailboxes[0]!.id = SENDER_NEEDLES['the id of the mailbox the alerts left from before']!;
+    fake.seedDomain('zq-ops.example.com');
+    fake.seedDomain('zq-mail.example.com');
+    fake.seedMailbox({ id: SENDER_NEEDLES['the id of the alert mailbox']!, address: SENDER_NEEDLES['the alert mailbox address']! });
+    fake.seedMailbox({ id: SENDER_NEEDLES['the id of the subscriber mailbox']!, address: SENDER_NEEDLES['the subscriber mailbox address']!, displayName: SENDER_NEEDLES['the sender name of subscriber mail']! });
+
+    // An incident that started before the owner named a mailbox, so the store remembers the old one too.
+    const before = parseConfig({ alertTo: 'zq-oncall@example.com', checks }, {});
+    const { Notifier } = await import('../src/notifier.ts');
+    const old = new Notifier({ config: before, store: h.store, molted: h.molted, now: h.clock.now });
+    const first = h.store.openIncident('web', 'down', 'Web internal', h.clock.now());
+    old.incidentOpened(first, before.checks[1]!, FAIL);
+    await old.flush();
+
+    const senders = await ensureSenders(h.molted, { config: h.config, store: h.store, signedUp: false });
+    assert.ok(senders.alert && senders.subscriber, JSON.stringify(senders.steps));
+    const step = await ensureSubscriberSetup(h.molted, h.config, h.store, h.clock.now(), { mailboxId: senders.subscriberStepMailboxId });
+    assert.equal(step.status, 'done', step.why);
+    h.restart();
+    await h.feed([FAIL, FAIL, FAIL]);
+    fake.seedSubscriber([...fake.lists.keys()][0]!, 'reader1@example.org');
+    fake.seedSubscriber([...fake.lists.keys()][0]!, 'reader2@example.org');
+    const posted = publishPost(h.store, h.config, { checkIds: ['api'], impact: 'outage', text: 'PUBMARK-SENDER-51 we are on it', now: h.clock.now(), source: 'cli' });
+    assert.ok(posted.ok);
+    await h.notifier.flush();
+    await h.subscribers!.tick();
+    // And a sender problem, so the error that names the address is stored when the page is read.
+    fake.mailboxByAddress(SENDER_NEEDLES['the alert mailbox address']!)!.deleted = true;
+    h.clock.advance(61_000);
+    h.notifier.reminder(h.store.getOpenIncident('api')!, h.config.checks[0]!);
+    await h.notifier.flush();
+
+    // The plants are real: both mailboxes sent, and the store holds both ids and the address.
+    assert.ok(fake.queued().some((s) => s.mailboxId === SENDER_NEEDLES['the id of the alert mailbox']));
+    assert.ok(fake.queued().some((s) => s.mailboxId === SENDER_NEEDLES['the id of the subscriber mailbox'] && s.fromName === SENDER_NEEDLES['the sender name of subscriber mail']));
+    assert.ok(fake.queued().some((s) => s.mailboxId === SENDER_NEEDLES['the id of the mailbox the alerts left from before']));
+    assert.equal(h.store.noticeQueue().waiting, 1, 'one notice still waits');
+    const db = new DatabaseSync(h.dbPath);
+    const meta = (db.prepare('SELECT key, value FROM meta').all() as Array<{ key: string; value: string }>).map((r) => `${r.key}=${r.value}`).join('\n');
+    db.close();
+    for (const what of ['the alert mailbox address', 'the id of the alert mailbox', 'the id of the mailbox the alerts left from before']) assert.ok(meta.includes(SENDER_NEEDLES[what]!), `the store holds ${what}`);
+    const priv = JSON.stringify(buildStatus({ config: h.config, store: h.store, now: h.clock.now() }));
+    assert.ok(priv.includes(SENDER_NEEDLES['the alert mailbox address']!), 'the private report carries the send problem with the address');
+
+    server = await startPublicServer({
+      host: '127.0.0.1', port: 0, cacheMs: 0, status: () => buildPublicStatus({ config: h.config, store: h.store, now: h.clock.now() }),
+      subscribe: { open: () => h.subscribers!.open(), handle: (r) => h.subscribers!.subscribe(r), trustProxy: true },
+    });
+    const surfaces: Array<[string, string]> = [['the public model', JSON.stringify(buildPublicStatus({ config: h.config, store: h.store, now: h.clock.now() }))]];
+    for (const [where, path, init] of [['the public page', '/', {}], ['the public JSON', '/api/status', {}], ['/healthz', '/healthz', {}], ['a 404', '/zq-status@zq-mail.example.com', {}], ['a GET of the subscribe route', '/subscribe', {}]] as Array<[string, string, RequestInit]>) {
+      surfaces.push([where, await everything(await fetch(`${server.url}${path}`, init))]);
+    }
+    const answer = await postForm(server.url, { email: 'reader3@example.org' }, client());
+    await h.subscribers!.idle();
+    surfaces.push(['the answer of the subscribe box', `${answer.status}\n${answer.headers}\n\n${answer.body}`]);
+    for (const [where, text] of surfaces) {
+      for (const [what, needle] of Object.entries(SENDER_NEEDLES)) assert.ok(!text.toLowerCase().includes(needle.toLowerCase()), `${what} (${needle}) leaked into ${where}`);
+      assert.doesNotMatch(text, /zq/i, `something private leaked into ${where}`);
+    }
+    // Not vacuous: the page is the real one, with the post and the box.
+    const page = surfaces[1]![1];
+    assert.match(page, /PUBMARK-SENDER-51 we are on it/);
+    assert.match(page, /<form method="post" action="\/subscribe">/);
+  } finally {
+    await server?.close();
+    await h.subscribers?.idle();
+    await h.cleanup();
+  }
+});

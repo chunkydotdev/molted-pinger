@@ -624,6 +624,17 @@ export class FakeMolted {
     return t;
   }
 
+  /** A thread that shows up later than its send did, with the first outbound message in it. */
+  seedThread(mailboxId: string, contactEmail: string, subject: string): FakeThread {
+    const t = this.newThread(contactEmail, subject, {}, mailboxId);
+    const box = this.mailboxes.find((m) => m.id === mailboxId);
+    t.messages.push({
+      id: randomUUID(), threadId: t.id, direction: 'outbound', fromEmail: box?.address ?? '', toEmail: contactEmail, subject, bodyText: null, bodyHtml: null,
+      messageIdHeader: `<${randomUUID()}@${this.sharedDomain}>`, createdAt: t.createdAt, flags: [], injectionRisk: null,
+    });
+    return t;
+  }
+
   private newThread(contactEmail: string, subject: string | null, metadata: Record<string, unknown> = {}, mailboxId: string = this.mailboxId): FakeThread {
     const at = new Date(this.now()).toISOString();
     const t: FakeThread = {
