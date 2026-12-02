@@ -82,6 +82,14 @@ export interface SubscribersConfig {
   alertReserveHour: number;
   alertReserveDay: number;
   alertReserveMonth: number;
+  /**
+   * The address confirmations and notices are sent from, lowercase. Null means the mailbox
+   * `setup` made for the page on a workspace the pinger signed up, else the alert mailbox.
+   * It is visible to subscribers in their mail, and it is still not on the public page.
+   */
+  mailbox: string | null;
+  /** The sender name of that mailbox when `setup` creates it. Null means the page title. */
+  senderName: string | null;
 }
 
 /**
@@ -105,6 +113,11 @@ type SubscriberNumber = keyof typeof SUBSCRIBER_NUMBERS;
 
 export interface Config {
   alertTo: string;
+  /**
+   * The address the owner's alerts are sent from and whose threads are read for reply
+   * commands, lowercase. Null means the default mailbox of the Molted workspace. Private.
+   */
+  mailbox: string | null;
   limits: { maxEmailsPerDay: number };
   checks: CheckConfig[];
   /** Null means there is no public page and no public listener. */
@@ -131,6 +144,21 @@ const CHECK_KEYS = new Set(['id', 'name', 'url', 'method', 'headers', 'body', 'e
 const HEX_COLOUR = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
 const ENV_REF = /\$\{env:([A-Za-z_][A-Za-z0-9_]*)\}/g;
 const EMAIL = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+// A mailbox address in Molted: a plain local part and a host name with a dot. No display
+// name, no quotes, no list. Molted compares addresses without regard to case.
+const MAILBOX_ADDRESS = /^[a-z0-9_+-]+(?:\.[a-z0-9_+-]+)*@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+
+/**
+ * One of the two sender addresses, lowercase, or null when the field is absent. Taken as
+ * written: `${env:NAME}` is not resolved, because a sender address is not a secret and one
+ * read from the environment would be treated as one everywhere else.
+ */
+function senderAddress(raw: unknown, field: string): string | null {
+  if (raw === undefined) return null;
+  const a = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (a.length > 254 || !MAILBOX_ADDRESS.test(a)) fail(field, 'must be one email address, such as status@updates.example.com');
+  return a;
+}
 
 function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -223,7 +251,7 @@ function publicUrl(value: unknown, field: string): string | null {
 function parseSubscribers(raw: unknown, title: string): SubscribersConfig {
   const given = raw === undefined ? {} : raw;
   if (!isObject(given)) fail('public.subscribers', 'must be an object');
-  noUnknownKeys(given, ['enabled', 'listName', ...Object.keys(SUBSCRIBER_NUMBERS)], 'public.subscribers.');
+  noUnknownKeys(given, ['enabled', 'listName', 'mailbox', 'senderName', ...Object.keys(SUBSCRIBER_NUMBERS)], 'public.subscribers.');
   if (given.enabled !== undefined && typeof given.enabled !== 'boolean') fail('public.subscribers.enabled', 'must be true or false');
   const number = (key: SubscriberNumber): number => {
     const t = SUBSCRIBER_NUMBERS[key];
@@ -243,6 +271,8 @@ function parseSubscribers(raw: unknown, title: string): SubscribersConfig {
     alertReserveHour: number('alertReserveHour'),
     alertReserveDay: number('alertReserveDay'),
     alertReserveMonth: number('alertReserveMonth'),
+    mailbox: senderAddress(given.mailbox, 'public.subscribers.mailbox'),
+    senderName: given.senderName === undefined ? null : oneLine(given.senderName, 100, 'public.subscribers.senderName'),
   };
   if (out.noticesPerHour > out.noticesPerDay) fail('public.subscribers.noticesPerHour', 'must not be larger than noticesPerDay');
   if (out.confirmationsPerHour > out.confirmationsPerDay) fail('public.subscribers.confirmationsPerHour', 'must not be larger than confirmationsPerDay');
@@ -307,11 +337,12 @@ function parsePublic(raw: unknown, dir: string | undefined): PublicConfig {
  */
 export function parseConfig(raw: unknown, env: Env, opts: { dir?: string } = {}): Config {
   if (!isObject(raw)) throw new ConfigError('config must be a JSON object');
-  noUnknownKeys(raw, ['alertTo', 'defaults', 'limits', 'checks', 'public'], '');
+  noUnknownKeys(raw, ['alertTo', 'mailbox', 'defaults', 'limits', 'checks', 'public'], '');
   const pub = raw.public === undefined ? null : parsePublic(raw.public, opts.dir);
 
   if (typeof raw.alertTo !== 'string' || !EMAIL.test(raw.alertTo)) fail('alertTo', 'must be one email address');
   const alertTo = raw.alertTo;
+  const mailbox = senderAddress(raw.mailbox, 'mailbox');
 
   const defaultsRaw = raw.defaults ?? {};
   if (!isObject(defaultsRaw)) fail('defaults', 'must be an object');
@@ -419,7 +450,7 @@ export function parseConfig(raw: unknown, env: Env, opts: { dir?: string } = {})
   // A page with nothing on it could only say "all is well" about nothing.
   if (pub && seenPublic.size === 0) fail('public', 'needs at least one check with a public block');
 
-  return { alertTo, limits: { maxEmailsPerDay: cap }, checks, public: pub };
+  return { alertTo, mailbox, limits: { maxEmailsPerDay: cap }, checks, public: pub };
 }
 
 export function loadConfig(path: string, env: Env): Config {

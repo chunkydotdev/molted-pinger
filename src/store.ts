@@ -281,16 +281,38 @@ function toOutbox(r: Row): OutboxItem {
   };
 }
 
+/** SQLite says another connection holds the file right now. Worth waiting for, never a fault. */
+function isBusy(err: unknown): boolean {
+  const e = err as { errcode?: unknown; message?: unknown } | null;
+  const code = typeof e?.errcode === 'number' ? e.errcode & 0xff : null;
+  return code === 5 || code === 6 || /database is locked|database table is locked|SQLITE_BUSY/i.test(String(e?.message ?? ''));
+}
+
 export class Store {
   private db: DatabaseSync;
 
   constructor(path: string) {
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
-    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
-    this.db.exec(POSTS_SCHEMA);
-    this.db.exec(SCHEMA);
-    this.db.exec(SUBSCRIBERS_SCHEMA);
+    // The wait for a busy database is set before anything that needs a lock. Switching the
+    // journal mode and creating the tables both do, and a second process (doctor, the incident
+    // command) that opens the file while the monitor is creating it must wait, not fail.
+    this.db.exec('PRAGMA busy_timeout = 5000;');
+    // The switch to WAL can still answer "locked" at once, without waiting, while another
+    // connection is in the middle of the same switch. So the whole start is tried again for a while.
+    const deadline = Date.now() + 10_000;
+    for (;;) {
+      try {
+        this.db.exec('PRAGMA journal_mode = WAL;');
+        this.db.exec(POSTS_SCHEMA);
+        this.db.exec(SCHEMA);
+        this.db.exec(SUBSCRIBERS_SCHEMA);
+        break;
+      } catch (err) {
+        if (!isBusy(err) || Date.now() > deadline) throw err;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+      }
+    }
     // History is never emailed. A database from before the subscriber slice holds updates
     // with an empty mark, and none of them was published with notices on. Stamp them once.
     if (this.getMeta<number>(HISTORY_STAMPED_KEY) === null) {

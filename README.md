@@ -125,6 +125,7 @@ docker compose up -d
 | Field | Default | Meaning |
 |---|---|---|
 | `alertTo` | required | Where alerts go. Only replies from this address are obeyed. An address on a domain reserved for examples and tests (`example.com`, `.example`, `.test` and the like) is accepted with a warning, because nobody reads mail there |
+| `mailbox` | the default mailbox of the Molted workspace | The address alerts are sent from, and where replies are read. See "Send from your own domain" |
 | `limits.maxEmailsPerDay` | 30 | Hard cap per UTC day. One notice when it is hit, then silence until midnight UTC |
 | `checks[].id` | required | Stable slug, lowercase letters, digits and dashes. State is keyed on it |
 | `checks[].name` | required | Shown in emails and on the page |
@@ -639,10 +640,135 @@ What you have to know:
 |---|---|---|
 | `enabled` | `false` | |
 | `listName` | the title plus " updates" | The name of the Molted list |
+| `mailbox` | see "Send from your own domain" | The address confirmation emails and notices are sent from |
+| `senderName` | the page title | The sender name of that mailbox, when `setup` created it |
 | `holdSeconds` | 120 | 0 to 3600 |
 | `noticesPerHour`, `noticesPerDay` | 20, 50 | Notices the pinger sends per UTC hour and day |
 | `confirmationsPerHour`, `confirmationsPerDay` | 5, 10 | Uses of the subscribe box that may reach Molted |
 | `alertReserveHour`, `alertReserveDay`, `alertReserveMonth` | 5, 10, 20 | Sends that stay free for your alerts, of what Molted says is left |
+
+## Send from your own domain
+
+By default every email leaves from Molted's shared domain. Your alerts come
+from the mailbox of your workspace, and on a workspace the pinger signed up
+`setup` makes a second mailbox for subscriber mail, named after the page
+(`acme-status@agent.molted.email`, sender name "Acme status"). To send from
+your own domain instead, the domain is added in Molted, you add its DNS
+records, and two config fields name the addresses.
+
+**What your Molted plan has to allow.** A custom domain needs a paid plan.
+
+| Plan | Mailboxes | Custom domains |
+|---|---|---|
+| Free | 3 | none |
+| Solo, $19 a month | 10 | 3 |
+| Team, $79 a month | 50 | 10 |
+
+A paid plan starts with a 3 day trial that allows 3 mailboxes and 1 custom
+domain. The plan is yours to choose, in the Molted app under Settings, Plan.
+
+**Use a subdomain that carries no other mail**, such as
+`updates.example.com`. Molted's records for a domain include a record for
+incoming mail on the domain itself, and that record replaces whatever
+receives mail there today. On `example.com` that would be your own
+mailboxes. On a subdomain nothing else is touched. Incoming mail matters
+for the alerts: `ack`, `mute`, `publish` and the other reply commands work
+only when your reply reaches Molted, so the alert mailbox needs that record
+in place.
+
+**The mail domain and the name of the status page are different names.**
+When the page is reached through a tunnel or any other CNAME, say
+`status.example.com`, that name cannot also carry mail records, because a
+name with a CNAME can hold no other record. So the page lives at
+`status.example.com` and mail comes from `updates.example.com`.
+
+**Add and verify the domain in Molted.** The pinger has no command for this.
+In the Molted app it is under Settings, Domains. With the Molted CLI it is
+`molted domains add updates.example.com`, then `molted domains verify <id>`
+once the records are in. Molted shows the DNS records. Adding them at your
+DNS provider is yours to do. Wait until Molted shows the domain as verified.
+
+**Then name the two addresses and run setup.**
+
+```json
+{
+  "alertTo": "you@your-real-address.example",
+  "mailbox": "alerts@updates.example.com",
+  "public": {
+    "title": "Acme status",
+    "pageUrl": "https://status.example.com/",
+    "subscribers": {
+      "enabled": true,
+      "mailbox": "status@updates.example.com",
+      "senderName": "Acme status"
+    }
+  },
+  "checks": [
+    { "id": "website", "name": "Website", "url": "https://example.com/", "public": { "name": "Website" } }
+  ]
+}
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `mailbox` | the default mailbox of the Molted workspace | The address your alerts are sent from. Replies to it are where the reply commands are read. It is private and never on the public page |
+| `public.subscribers.mailbox` | on a workspace the pinger signed up, a mailbox `setup` makes from the page title. On a workspace you brought with `MOLTED_API_KEY`, the alert mailbox | The address confirmation emails and notices are sent from |
+| `public.subscribers.senderName` | `public.title` | The sender name of that mailbox, when `setup` created it |
+
+```bash
+node --env-file-if-exists=.env src/cli.ts setup --email you@example.com
+```
+
+`setup` creates a mailbox the config names when it does not exist yet, sends
+one test alert from a newly named alert mailbox, and points the
+confirmation email at the subscriber mailbox. Restart the monitor
+afterwards, because it reads the config when it starts. `doctor` then shows
+both senders, each with its address, its sender name and whether it can
+send.
+
+```json
+{
+  "id": "alert_sender",
+  "status": "done",
+  "owner": "agent",
+  "why": "Your alerts are sent from alerts@updates.example.com as \"molted-pinger\". The mailbox is active and its domain updates.example.com is verified."
+}
+```
+
+What `setup` does when something is in the way:
+
+- **The domain is not added, or not verified yet.** `setup` creates nothing,
+  exits 2 and says which domain waits on you. It never sends from another
+  mailbox instead. While the config names a mailbox that cannot send,
+  alerts wait in the outbox and notices wait in their queue. So verify the
+  domain first and set the fields after.
+- **The plan allows no more mailboxes.** `setup` passes on what Molted said
+  and exits 2. Change the plan, or name a mailbox that already exists.
+- **Molted refuses the sender name.** On its shared domain Molted screens
+  sender names for words that read as a role, a brand or an official sender
+  (`support`, `billing`, `admin`, `team` and others), and for anything
+  shaped like an address or a domain. `setup` says so and exits 1. Set
+  another name with `public.subscribers.senderName`, or send from your own
+  domain, where names are not screened.
+
+Three more things to know.
+
+- **Switching later works.** Incidents that are open keep their thread in
+  the old mailbox, and replies there are still read until they close. New
+  incidents start in the new mailbox. Notices that were already queued
+  leave from the new subscriber mailbox, each once.
+- **A workspace you brought is never rearranged.** With `MOLTED_API_KEY` the
+  pinger creates only a mailbox the config names. It never renames a
+  mailbox it did not create and never changes the default of the workspace.
+  Without the two fields, alerts and subscriber mail share the default
+  mailbox, and `doctor` says so in a warning.
+- **Do not put a status page in a workspace that sends your product's other
+  mail.** When a subscriber unsubscribes from a notice, Molted stops all
+  mail from that workspace to that address, your product's included. Give
+  the status page a workspace of its own.
+
+A config with both fields is in `pinger.config.own-domain.example.json`.
+None of this has been run against production Molted yet (see `STATUS.md`).
 
 ## Commands
 

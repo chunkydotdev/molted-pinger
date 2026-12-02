@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ConfigError, parseConfig, statusMatches } from '../src/config.ts';
+import { makeConfig } from './helpers.ts';
 
 const base = () => ({ alertTo: 'dev@example.com', checks: [{ id: 'api', name: 'API', url: 'https://api.example.com/health' }] });
 
@@ -103,4 +104,31 @@ test('a later config error does not print values resolved earlier', () => {
     assert.ok(!e.message.includes(secret), e.message);
     assert.match(e.message, /MISSING/);
   }
+});
+
+test('the two sender addresses are optional, and a config without them loads as before', () => {
+  const plain = makeConfig();
+  assert.equal(plain.mailbox, null);
+  const pub = { title: 'Acme status' };
+  const checks = [{ id: 'api', name: 'API', url: 'http://127.0.0.1:9/', public: { name: 'API' } }];
+  const page = makeConfig({ public: pub, checks });
+  assert.equal(page.public!.subscribers.mailbox, null);
+  assert.equal(page.public!.subscribers.senderName, null);
+
+  const both = makeConfig({ mailbox: 'Ops@Updates.Example.com', public: { ...pub, subscribers: { mailbox: ' status@updates.example.com ', senderName: ' Acme status page ' } }, checks });
+  assert.equal(both.mailbox, 'ops@updates.example.com', 'kept lowercase, as Molted compares it');
+  assert.equal(both.public!.subscribers.mailbox, 'status@updates.example.com');
+  assert.equal(both.public!.subscribers.senderName, 'Acme status page');
+});
+
+test('a sender address that is not one plain address is an error that names its field', () => {
+  const checks = [{ id: 'api', name: 'API', url: 'http://127.0.0.1:9/', public: { name: 'API' } }];
+  for (const bad of ['', 'ops', 'ops@', '@updates.example.com', 'Acme <ops@updates.example.com>', 'a@b.example.com, c@d.example.com', 'ops@localhost', 'ops @updates.example.com', 42, null, ['ops@updates.example.com'], '${env:MAILBOX}']) {
+    assert.throws(() => makeConfig({ mailbox: bad }), (e: Error) => e instanceof ConfigError && /^mailbox must be one email address/.test(e.message), `mailbox ${JSON.stringify(bad)}`);
+    assert.throws(() => makeConfig({ public: { title: 'Acme status', subscribers: { mailbox: bad } }, checks }), (e: Error) => e instanceof ConfigError && /^public\.subscribers\.mailbox must be one email address/.test(e.message), `public.subscribers.mailbox ${JSON.stringify(bad)}`);
+  }
+  assert.throws(() => makeConfig({ public: { title: 'Acme status', subscribers: { senderName: 'x'.repeat(101) } }, checks }), /^ConfigError: public\.subscribers\.senderName must be one line of text, at most 100 characters/);
+  assert.throws(() => makeConfig({ public: { title: 'Acme status', subscribers: { senderName: 'two\nlines' } }, checks }), /public\.subscribers\.senderName/);
+  // An address in the environment would be a secret by declaration. A sender address is not one.
+  assert.throws(() => makeConfig({ mailbox: '${env:MAILBOX}' }, { MAILBOX: 'ops@updates.example.com' }), /^ConfigError: mailbox must be one email address/);
 });

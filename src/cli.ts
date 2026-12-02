@@ -440,7 +440,25 @@ main().then(
   (code) => { process.exitCode = code; },
   (err: unknown) => {
     // Never print an unknown error object: it could carry a URL or a header.
-    process.stderr.write(`molted-pinger failed (${err instanceof Error ? err.name : 'error'}).\n`);
+    const kind = err instanceof Error ? err.name : 'error';
+    const code = typeof (err as { code?: unknown } | null)?.code === 'string' ? (err as { code: string }).code : null;
+    process.stderr.write(`molted-pinger failed (${kind}).\n`);
+    // setup and doctor are read by agents as JSON. Whatever went wrong, they get a report: an
+    // empty answer cannot be told apart from a command that never ran.
+    const command = process.argv[2];
+    if (command === 'setup' || command === 'doctor') {
+      const database = code !== null && /SQLITE/i.test(code);
+      const step = {
+        id: 'internal', status: 'error', owner: 'agent',
+        why: database
+          ? `The ${command} command could not use its database in the data directory (${code}).`
+          : `The ${command} command stopped on an unexpected fault (${kind}${code ? `, ${code}` : ''}) before it could finish.`,
+        do: database
+          ? 'Run it again in a few seconds. If it keeps failing, check that the data directory is writable and that pinger.db in it is not damaged.'
+          : 'Run it again. If it keeps failing, report it with the command you ran.',
+      };
+      process.stdout.write(JSON.stringify({ ready: false, steps: [step], next: { step: step.id, owner: step.owner, do: step.do } }, null, 2) + '\n');
+    }
     process.exitCode = 1;
   },
 );

@@ -7,6 +7,7 @@ import type { RunningServer } from '../src/server.ts';
 import { ensureSubscriberSetup } from '../src/subscriber-setup.ts';
 import { subscriberSetup, type SubscriberSetup } from '../src/subscribers.ts';
 import { harness, type Harness } from './harness.ts';
+import type { FakeSend } from './fake-molted.ts';
 
 export const PAGE_URL = 'https://status.acme.example/';
 export const OWNER = 'dev@example.com';
@@ -27,7 +28,7 @@ export interface World {
   /** Notices Molted accepted, per recipient. */
   noticesTo: () => Map<string, number>;
   /** Every request-send the pinger made for a notice, accepted or not. */
-  noticeRequests: () => Array<{ recipientEmail: string; dedupeKey: string; status: string; reason?: string; templateId: string }>;
+  noticeRequests: () => FakeSend[];
   /** Calls to the list's subscribe route. */
   subscribeCalls: () => Array<{ email: string; source: string }>;
   cleanup: () => Promise<void>;

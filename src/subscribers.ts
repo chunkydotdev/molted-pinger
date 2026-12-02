@@ -19,7 +19,8 @@ import {
   noteBudget, noteBudgetFailure, noteMoltedLimit, noteSpend, type BudgetNote, type BudgetScope,
 } from './limits.ts';
 import { log } from './log.ts';
-import { MoltedError, mailboxFromSetup, type MoltedClient, type SendAnswer } from './molted.ts';
+import { MoltedError, type MoltedClient, type SendAnswer } from './molted.ts';
+import { Senders } from './senders.ts';
 import { RETRYABLE, formatDuration, formatUtc } from './notifier.ts';
 import type { NoticeJob, NoticeRun, PostStatus, PostUpdate, PublicPost, Store } from './store.ts';
 
@@ -417,7 +418,7 @@ export class Subscribers {
   private clients = new Map<string, { hour: string; n: number }>();
   private chain: Promise<void> = Promise.resolve();
   private ticking = false;
-  private mailboxId: string | null = null;
+  private senders: Senders;
   private listReadAt = 0;
   private lastLook: (() => Promise<unknown>) | null;
   private budgetRead: Promise<BudgetNote | null> | null = null;
@@ -434,6 +435,7 @@ export class Subscribers {
     this.molted = opts.molted;
     this.now = opts.now ?? Date.now;
     this.lastLook = opts.lastLook ?? null;
+    this.senders = new Senders({ molted: opts.molted, now: this.now });
   }
 
   /** The subscribe box is shown and its route answers. */
@@ -637,12 +639,12 @@ export class Subscribers {
     }
   }
 
+  /**
+   * The mailbox notices leave from. It throws when that mailbox cannot be used, and the
+   * queue then waits. A notice is never sent from the owner's alert mailbox instead.
+   */
   private async getMailboxId(): Promise<string> {
-    if (this.mailboxId) return this.mailboxId;
-    const id = mailboxFromSetup(await this.molted.getSetup());
-    if (!id) throw new MoltedError('Molted lists no active mailbox for this key', 0, 'no_mailbox', null);
-    this.mailboxId = id;
-    return id;
+    return (await this.senders.subscriber(this.config, this.store)).id;
   }
 
   private holdQueue(reason: Hold['reason'], now: number): void {
@@ -723,8 +725,10 @@ export class Subscribers {
         return true;
       }
       // The job stays as it is, with the same key: if Molted did take the send, the next try answers "duplicate".
-      this.holdQueue(status === 401 || status === 403 ? 'molted_blocked' : 'molted_unreachable', now);
-      log('notice_send_failed', { update: job.updateId, status });
+      // The subscriber mailbox is gone or cannot send. That is not an outage. It needs `setup` or the owner.
+      const noSender = err instanceof MoltedError && err.code === 'no_mailbox';
+      this.holdQueue(status === 401 || status === 403 || noSender ? 'molted_blocked' : 'molted_unreachable', now);
+      log('notice_send_failed', { update: job.updateId, status, ...(noSender ? { why: 'no_sender' } : {}) });
       return false;
     }
 

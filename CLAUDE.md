@@ -92,6 +92,13 @@ imports carry the `.ts` extension.
 - **The subscribe box gives one answer.** Whatever the state of an address,
   the visitor gets the same status, headers and bytes, before Molted is
   called.
+- **Senders: never another mailbox, never somebody else's.** A sender that
+  cannot be used is reported and its mail waits. It is never sent from a
+  different mailbox. `setup` creates only a mailbox the config names, or
+  the page's own on a workspace the pinger signed up. A mailbox it did not
+  create is never renamed, and no workspace ever has its default changed.
+  Break one and watch its test fail before changing anything near it
+  (`docs/design.md`, "Senders").
 - **Nothing is published automatically.** A post on the public page exists
   only because the owner replied `publish` from an address that passed DMARC
   or ran `incident publish`. No alert creates one and no recovery closes
@@ -118,6 +125,8 @@ src/state.ts      up / slow / down state machine with thresholds
 src/store.ts      node:sqlite storage (results, daily rollups, incidents, outbox, public posts, notice queue)
 src/molted.ts     Molted HTTP client
 src/setup.ts      idempotent setup and the doctor report
+src/senders.ts    the two senders: which mailbox sends alerts, which one subscriber mail. Reads only
+src/sender-setup.ts  the two senders in setup and doctor: the one place a mailbox is created
 src/notifier.ts   incidents to emails, outbox retry, caps
 src/replies.ts    read replies in incident threads, apply commands
 src/posts.ts      incident posts for the public page: what may be posted, the words, undo
