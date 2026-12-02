@@ -36,11 +36,33 @@ one changes, change this file and the fake together.
 | Fact | Checked in | Date |
 |---|---|---|
 | `GET /v1/agent/setup` returns `{readyToSend, next, steps[]}`. Each step is `{id, status, owner, why, fix?, request?, details?}` with status `done`, `todo`, `blocked`, `optional` or `unverified`. Step ids: `credentials`, `plan`, `holds`, `mailbox`, `sending_domain`, `policy`, `first_send`. | Molted's agent reference | 2026-11-27 |
-| The `credentials` step lists the mailboxes the key may use in `details.mailboxes[]` as `{id, address, status}`. The pinger takes its sending mailbox id from there. | Molted's agent reference | 2026-11-27 |
+| The `credentials` step lists the mailboxes the key may use in `details.mailboxes[]` as `{id, address, status}`. The pinger took its sending mailbox id from there until the two senders were added. It still does when the key may not read the mailbox list (see "Mailboxes and domains"). | Molted's agent reference | 2026-11-27 |
 | A workspace an agent signed up is on `trial` with sends blocked (`trial_not_activated`). | Molted's agent reference | 2026-11-27 |
 | `GET /v1/billing/status` returns `plan`, `sendBlocked`, `actions[]` and `activateFreeBlockedReason`. `actions` contains `"activate_free"` only when the owner is a verified human on a non-disposable address. | Molted's agent reference | 2026-11-27 |
 | `POST /v1/billing/activate-free` returns `{plan: "free"}`, or 403 with `error` `free_plan_requires_human`, `email_verification_required` or `disposable_email_not_allowed`. After a take-over or claim it works with the agent's existing key. | Molted's agent reference | 2026-11-27 |
 | `POST /v1/agent/login-token` with `{next: "/app/settings#plan"}` answers `kind: "takeover"` (`url` null, `sentTo` masked, `alreadySent`, no new email within 15 minutes, at most 5 a day), `kind: "claim"` (`url`, valid 7 days, at most 5 links an hour so reuse it) or `kind: "portal"` (a person already owns the workspace). | Molted's agent reference | 2026-11-27 |
+
+## Mailboxes and domains
+
+Added for the two senders (`mailbox` and `public.subscribers.mailbox`). None
+of it has been called against production by this project.
+
+| Fact | Checked in | Date |
+|---|---|---|
+| `GET /v1/agent/mailboxes` returns a bare array, newest first, of `{id, address, displayName, status, isDefault, isSharedDomain, createdAt, ...}`. It needs a key with the `read` scope, and a key limited to some mailboxes sees only those. | Molted's agent reference, Create a Mailbox, Molted's source | 2026-12-02 |
+| **The default mailbox** is the one a send without a `mailboxId` goes out from: the mailbox someone chose (`PATCH` with `{isDefault: true}`, or in the app) while it is active, else the oldest active mailbox. The mailbox of the sign-up starts as the default. `isDefault` is `true` on exactly that mailbox in every mailbox answer, so it follows a paused or deleted default to the mailbox Molted really uses. | Molted's agent reference, The default mailbox | 2026-12-02 |
+| The `credentials` step of `GET /v1/agent/setup` lists the key's mailboxes oldest first, without `isDefault`. | Molted's source | 2026-12-02 |
+| `POST /v1/agent/mailboxes` with `{address, displayName?}` creates a mailbox and needs the `admin` scope. It answers 201 with the mailbox. `displayName` is at most 100 characters. | Molted's agent reference, Create a Mailbox, Molted's source | 2026-12-02 |
+| **What decides whether a new mailbox can send.** On the shared domain, or on a domain this workspace has verified, it starts `active`. On any other domain it is still created, and starts `provisioning`. That includes a domain the workspace added and has not verified, and a domain nobody added at all. Only a domain that another workspace has verified is refused, with 409. A `provisioning` mailbox counts toward the plan's limit. So the pinger reads the domain list first and creates nothing on a domain that is not verified. | Molted's agent reference, Create a Mailbox, Molted's source | 2026-12-02 |
+| **The plan's mailbox limit** counts every mailbox that is not deleted, whatever its status. At the limit a create answers 403 with the message `Mailbox limit reached (N). Upgrade your plan to create more mailboxes.` and no error code of its own. The reference names the code `mailbox_limit` for a restore, not for a create. The pinger recognises the create refusal by the status and the words "mailbox limit", and passes Molted's sentence on either way. | Molted's source | 2026-12-02 |
+| Per plan: Free 3 mailboxes and no custom domain. Solo ($19 a month) 10 mailboxes and 3 custom domains. Team ($79 a month) 50 and 10. A paid plan's 3 day trial 3 mailboxes and 1 custom domain. | Molted's agent reference, Activate billing | 2026-12-02 |
+| **On the shared domain** an address is lowercase letters, digits, dots and hyphens, is unique across every workspace, and role-like local parts (`admin`, `support`, `security`, `billing`, `postmaster` and others) are refused. Each of these is a 409, or a 400 for the characters. An address of a mailbox deleted in the last 14 days answers `409 mailbox_archived`. | Molted's agent reference, Create a Mailbox | 2026-12-02 |
+| **Display names are screened on the shared domain only.** Role, brand and security words are refused (the reference names `support`, `billing`, `admin`, `official`, `verification`, `bank`, `team`, `noreply` as examples of a longer list that is not public), and so is anything shaped like an address or a domain. On **create** the mailbox is made anyway, with its own local part as the name, and the answer carries `displayNameWarning`. On **update** the name is refused with 400. Neither answer says which word was the problem. The screening runs again on every send, and a name that fails goes out as a bare address. On a verified custom domain any name is allowed. | Molted's agent reference, Create a Mailbox, Molted's source | 2026-12-02 |
+| `PATCH /v1/agent/mailboxes/:id` needs the `admin` scope. The pinger sends `{displayName}` and nothing else, ever. It never sends `isDefault`, `status` or `address`. | The pinger's own rule | 2026-12-02 |
+| `GET /v1/agent/domains` returns a bare array of `{id, domain, status, dnsRecords, ...}` and needs only a valid key. A domain can send when its status is `verified`, and still counts as the workspace's own while it is `temporary_failure`. `pending`, `failed` and `not_started` cannot send. | Molted's agent reference, Domain Management, Create a Mailbox | 2026-12-02 |
+| A send from a mailbox that is not active is blocked with `mailbox_not_active` (`mailbox_paused` for a paused one). A send from an active mailbox whose domain is neither the shared domain nor verified for this workspace is blocked with `sender_domain_not_verified`. Neither falls back to another sender. | Molted's agent reference, Create a Mailbox | 2026-12-02 |
+| A send with a `threadId` goes out from the thread's mailbox, whatever the default is. So an incident that started in one mailbox stays there until it closes. | Molted's agent reference, Send an email | 2026-12-02 |
+| Adding a custom domain needs a paid plan, and the pinger has no command for it. It is done in the Molted app or with `molted domains add`, and the DNS records are the developer's. | Molted's agent reference, Domain Management | 2026-12-02 |
 
 ## Sending
 
@@ -131,3 +153,13 @@ one changes, change this file and the fake together.
     three send windows), are read from the reference and not observed. The
     pinger cannot tell a well formed answer with wrong numbers from a right
     one.
+14. Everything under "Mailboxes and domains" against production. No mailbox
+    has been created by this project on a live workspace, no custom domain
+    has been added, and no send has gone out from a second mailbox.
+15. That the refusal of a create at the plan's mailbox limit keeps the words
+    "mailbox limit" in its message. When it does not, `setup` still reports
+    Molted's own sentence, as a refusal it does not recognise.
+16. That a reply to an alert sent from a mailbox on the developer's own
+    domain reaches Molted. That needs the domain's incoming mail records to
+    point at Molted, which is why the docs recommend a subdomain used for
+    nothing else.

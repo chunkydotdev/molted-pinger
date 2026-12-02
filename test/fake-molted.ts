@@ -32,6 +32,25 @@ export interface FakeMessage {
   headers?: Record<string, string>;
 }
 
+/** One mailbox of the workspace. `deleted` ones are gone from every route and keep their address. */
+export interface FakeMailbox {
+  id: string;
+  address: string;
+  displayName: string | null;
+  status: 'active' | 'provisioning' | 'paused';
+  /** The owner chose it as the default. The effective default is this one while it is active, else the oldest active one. */
+  chosenDefault: boolean;
+  createdMs: number;
+  deleted: boolean;
+}
+
+export interface FakeDomain {
+  id: string;
+  domain: string;
+  status: 'pending' | 'verified' | 'failed' | 'temporary_failure' | 'not_started';
+  createdMs: number;
+}
+
 export interface FakeThread {
   id: string;
   mailboxId: string;
@@ -51,6 +70,9 @@ export interface FakeSend {
   templateId: string;
   recipientEmail: string;
   mailboxId: string;
+  /** The address the send went out from, and the sender name beside it. Null is a bare address. */
+  fromEmail: string;
+  fromName: string | null;
   threadId: string | null;
   status: 'queued' | 'blocked';
   reason?: string;
@@ -119,6 +141,20 @@ export interface FakeJourney {
   steps: Array<{ id: string; stepOrder: number; stepType: string; config: Record<string, unknown> }>;
 }
 
+/**
+ * The words the reference names for the display name screening on the shared domain, and the
+ * shape of an address or a domain. Molted's own list is longer and is not public, so the
+ * pinger must never claim to know it: it can only repeat what Molted answers.
+ */
+const SCREENED_WORDS = ['support', 'billing', 'admin', 'official', 'verification', 'bank', 'team', 'noreply', 'alert', 'alerts'];
+export function screenedDisplayName(name: string): boolean {
+  if (name.includes('@') || /[a-z0-9]\.[a-z]{2,}/i.test(name)) return true;
+  const tokens = name.toLowerCase().split(/[\s\-_.]+/).filter(Boolean);
+  return SCREENED_WORDS.some((w) => tokens.includes(w));
+}
+/** Role-like local parts nobody may hold on the shared domain. The reference names these and "others". */
+const RESERVED_LOCAL_PARTS = ['admin', 'support', 'security', 'billing', 'postmaster'];
+
 /** A confirmation email a journey sent, or one that waits at Molted for the next send window. */
 export interface FakeConfirmation {
   to: string;
@@ -129,6 +165,10 @@ export interface FakeConfirmation {
   html: string;
   text: string | null;
   at: number;
+  /** The mailbox the journey step sent from: the one its config names, else the workspace default. */
+  mailboxId: string;
+  fromEmail: string;
+  fromName: string | null;
 }
 
 const HOUR_MS = 3_600_000;
@@ -195,7 +235,6 @@ export class FakeMolted {
   accountEmail: string | null = null;
   /** The sign-up name. Molted uses it for the account, the workspace, and the first mailbox's sender name. */
   accountName: string | null = null;
-  mailboxDisplayName: string | null = null;
   /** The next rename of the mailbox answers 503. */
   renameFails = false;
   /** The next N key creations answer 503. */
@@ -205,8 +244,108 @@ export class FakeMolted {
   password: string | null = null;
   sessionCookie: string | null = null;
   keys = new Set<string>();
-  mailboxId = randomUUID();
-  mailboxAddress = 'pinger@agent.molted.email';
+  // ---- mailboxes and domains (docs/molted-api-notes.md, "Mailboxes and domains") ----
+  sharedDomain = 'agent.molted.email';
+  /** Every mailbox of the workspace. The first is the one the sign-up made. */
+  mailboxes: FakeMailbox[] = [{ id: randomUUID(), address: 'pinger@agent.molted.email', displayName: null, status: 'active', chosenDefault: false, createdMs: Date.UTC(2026, 10, 1), deleted: false }];
+  /** The plan's mailbox limit. Free and the trial allow 3. Null is no limit. */
+  mailboxLimit: number | null = 3;
+  /** The key lacks the `admin` scope: creating or changing a mailbox answers 403. */
+  mailboxWritesDenied = false;
+  /** The key lacks the `read` scope: the mailbox list answers 403. The setup answer still lists them. */
+  mailboxListDenied = false;
+  /** Next N reads of the mailbox list answer 503. */
+  failMailboxList = 0;
+  /** Next N reads of the domain list answer 503. */
+  failDomainList = 0;
+  /** Custom domains of this workspace. */
+  domains: FakeDomain[] = [];
+  /** Addresses on the shared domain that another workspace holds. */
+  takenElsewhere = new Set<string>();
+  /** Custom domains another workspace has verified. */
+  domainsVerifiedElsewhere = new Set<string>();
+  /** Every POST that created a mailbox, and every PATCH of one, as the pinger sent them. */
+  mailboxWrites: Array<{ method: string; id: string | null; body: Record<string, unknown> }> = [];
+
+  /** The mailbox the sign-up made. The single-mailbox tests read and write these three. */
+  get mailboxId(): string { return this.mailboxes[0]!.id; }
+  get mailboxAddress(): string { return this.mailboxes[0]!.address; }
+  set mailboxAddress(v: string) { this.mailboxes[0]!.address = v; }
+  get mailboxDisplayName(): string | null { return this.mailboxes[0]!.displayName; }
+  set mailboxDisplayName(v: string | null) { this.mailboxes[0]!.displayName = v; }
+
+  /** A mailbox as the owner would have made it in the app, without any of the create checks. */
+  seedMailbox(over: Partial<FakeMailbox> & { address: string }): FakeMailbox {
+    const m: FakeMailbox = { id: randomUUID(), displayName: null, status: 'active', chosenDefault: false, createdMs: Math.max(...this.mailboxes.map((x) => x.createdMs)) + 1000, deleted: false, ...over };
+    if (m.chosenDefault) for (const o of this.mailboxes) o.chosenDefault = false;
+    this.mailboxes.push(m);
+    return m;
+  }
+
+  seedDomain(domain: string, status: FakeDomain['status'] = 'verified'): FakeDomain {
+    const d: FakeDomain = { id: randomUUID(), domain: domain.toLowerCase(), status, createdMs: Date.UTC(2026, 10, 1) + this.domains.length };
+    this.domains.push(d);
+    return d;
+  }
+
+  private liveMailboxes(): FakeMailbox[] {
+    return this.mailboxes.filter((m) => !m.deleted);
+  }
+
+  mailboxByAddress(address: string): FakeMailbox | null {
+    return this.liveMailboxes().find((m) => m.address.toLowerCase() === address.toLowerCase()) ?? null;
+  }
+
+  /** The chosen default while it is active, else the oldest active mailbox. Null when none is active. */
+  defaultMailbox(): FakeMailbox | null {
+    const active = this.liveMailboxes().filter((m) => m.status === 'active').sort((a, b) => a.createdMs - b.createdMs || (a.id < b.id ? -1 : 1));
+    return active.find((m) => m.chosenDefault) ?? active[0] ?? null;
+  }
+
+  private domainOf(address: string): string {
+    return address.slice(address.lastIndexOf('@') + 1).toLowerCase();
+  }
+
+  private onSharedDomain(m: FakeMailbox): boolean {
+    return this.domainOf(m.address) === this.sharedDomain;
+  }
+
+  /** A verified domain that is failing its DNS checks for a while still counts as the workspace's own. */
+  private domainOwned(domain: string): boolean {
+    return this.domains.some((d) => d.domain === domain && (d.status === 'verified' || d.status === 'temporary_failure'));
+  }
+
+  /** The name a recipient sees. On the shared domain a screened name goes out bare, on every send. */
+  private senderName(m: FakeMailbox): string | null {
+    if (!m.displayName) return null;
+    return this.onSharedDomain(m) && screenedDisplayName(m.displayName) ? null : m.displayName;
+  }
+
+  /** Why a send from this mailbox is blocked, or null. */
+  private mailboxBlock(m: FakeMailbox): string | null {
+    if (m.status === 'paused') return 'mailbox_paused';
+    if (m.status !== 'active') return 'mailbox_not_active';
+    if (!this.onSharedDomain(m) && !this.domainOwned(this.domainOf(m.address))) return 'sender_domain_not_verified';
+    return null;
+  }
+
+  private mailboxView(m: FakeMailbox): Record<string, unknown> {
+    return {
+      id: m.id, tenantId: this.tenantId, address: m.address, displayName: m.displayName, status: m.status, autonomyLevel: 3, catchAll: false,
+      isSharedDomain: this.onSharedDomain(m), isDefault: this.defaultMailbox()?.id === m.id, replyDeadlinesEnabled: false, config: {},
+      createdAt: new Date(m.createdMs).toISOString(), updatedAt: new Date(m.createdMs).toISOString(),
+    };
+  }
+
+  /** An inbound message to one of the workspace's addresses, as mail from outside arrives: it joins the newest thread that mailbox has with the sender, else it starts one. */
+  deliverInbound(toAddress: string, m: { from: string; text: string; subject?: string }): FakeMessage {
+    const box = this.mailboxByAddress(toAddress);
+    if (!box) throw new Error(`no mailbox ${toAddress}`);
+    const mine = [...this.threads.values()].filter((t) => t.mailboxId === box.id && t.contactEmail.toLowerCase() === m.from.toLowerCase());
+    const thread = mine.sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1))[0] ?? this.newThread(m.from, m.subject ?? null, {}, box.id);
+    return this.addInbound(thread.id, m);
+  }
+
   tenantId = 'tenant-pinger-a1b2c3d4';
   takeoverSentAt: number | null = null;
   takeoverEmails = 0;
@@ -400,7 +539,15 @@ export class FakeMolted {
       const vars: Record<string, unknown> = { ...(step.config.payload as Record<string, unknown> | undefined ?? {}), ...payload };
       if (version.variables.some((v) => v.required && vars[v.name] === undefined)) { this.lostConfirmations.push({ to: sub.email, why: 'a required variable is missing' }); continue; }
       const render = (t: string) => t.replace(/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g, (_m, name: string) => String(vars[name] ?? ''));
+      // A send step may name its mailbox in `config.mailboxId`. One that is gone or not active
+      // fails the run: Molted does not quietly send from another mailbox. A step that names
+      // none sends from the workspace default.
+      const named = typeof step.config.mailboxId === 'string' ? step.config.mailboxId : null;
+      const from = named ? this.liveMailboxes().find((b) => b.id === named && b.status === 'active') ?? null : this.defaultMailbox();
+      if (!from) { this.lostConfirmations.push({ to: sub.email, why: named ? 'mailbox_not_found' : 'no active mailbox' }); continue; }
+      if (this.mailboxBlock(from)) { this.lostConfirmations.push({ to: sub.email, why: this.mailboxBlock(from)! }); continue; }
       this.deliverConfirmation({
+        mailboxId: from.id, fromEmail: from.address, fromName: this.senderName(from),
         to: sub.email, listId: list.id, subscriptionId: sub.id, confirmationUrl: String(payload.confirmationUrl),
         subject: render(version.subjectTemplate), html: render(version.htmlTemplate), text: version.textTemplate === null ? null : render(version.textTemplate), at: this.now(),
       });
@@ -442,7 +589,7 @@ export class FakeMolted {
       threadId,
       direction: 'inbound',
       fromEmail: m.from,
-      toEmail: this.mailboxAddress,
+      toEmail: this.mailboxes.find((b) => b.id === t.mailboxId)?.address ?? this.mailboxAddress,
       subject: m.subject ?? `Re: ${t.subject ?? ''}`,
       bodyText: m.text,
       bodyHtml: null,
@@ -472,16 +619,16 @@ export class FakeMolted {
     const t = this.newThread(m.from, claimed ? `Re: ${claimed.subject ?? ''}` : 'Re:', {
       possible_spoofed_reply: true,
       claimed_thread_id: claimedThreadId,
-    });
+    }, claimed?.mailboxId);
     this.addInbound(t.id, { from: m.from, text: m.text, flags: ['possible_spoofed_reply'] });
     return t;
   }
 
-  private newThread(contactEmail: string, subject: string | null, metadata: Record<string, unknown> = {}): FakeThread {
+  private newThread(contactEmail: string, subject: string | null, metadata: Record<string, unknown> = {}, mailboxId: string = this.mailboxId): FakeThread {
     const at = new Date(this.now()).toISOString();
     const t: FakeThread = {
       id: randomUUID(),
-      mailboxId: this.mailboxId,
+      mailboxId,
       contactEmail,
       subject,
       status: 'open',
@@ -595,20 +742,16 @@ export class FakeMolted {
       return this.json(res, 200, { plan: 'free' });
     }
     if (method === 'POST' && path === '/v1/agent/login-token') return this.loginToken(res, body);
-    const mb = /^\/v1\/agent\/mailboxes\/([^/]+)$/.exec(path);
-    if (method === 'PATCH' && mb) {
-      if (mb[1] !== this.mailboxId) return this.json(res, 404, { error: 'not_found' });
-      if (this.renameFails) {
-        this.renameFails = false;
+    if (path === '/v1/agent/mailboxes' || path.startsWith('/v1/agent/mailboxes/')) return this.mailboxRoutes(res, method, path, body);
+    if (method === 'GET' && path === '/v1/agent/domains') {
+      if (this.failDomainList > 0) {
+        this.failDomainList--;
         return this.json(res, 503, { error: 'service_unavailable' });
       }
-      // On the shared domain an update with a screened display name is refused (skill.md, mailbox rules).
-      const name = typeof body.displayName === 'string' ? body.displayName : null;
-      if (name === null || name.length > 100 || /support|billing|admin|alert|team|@/i.test(name)) {
-        return this.json(res, 400, { error: 'Bad Request', message: 'display name not allowed' });
-      }
-      this.mailboxDisplayName = name;
-      return this.json(res, 200, { id: this.mailboxId, address: this.mailboxAddress, displayName: name, status: 'active' });
+      // Newest first. A read needs only a valid key.
+      return this.json(res, 200, [...this.domains].sort((a, b) => b.createdMs - a.createdMs).map((d) => ({
+        id: d.id, domain: d.domain, status: d.status, dnsRecords: [], openTracking: false, clickTracking: false, trackingSubdomain: null, maxPerMinute: null, maxPerHour: null, maxPerDay: null,
+      })));
     }
     if (method === 'POST' && path === '/v1/agent/request-send') return this.requestSend(res, body);
     if (path === '/v1/agent/lists' || path.startsWith('/v1/agent/lists/')) return this.listRoutes(res, method, path, url, body);
@@ -618,6 +761,99 @@ export class FakeMolted {
     const m = /^\/v1\/agent\/threads\/([^/]+)$/.exec(path);
     if (method === 'GET' && m) return this.getThread(res, m[1]!);
     return this.json(res, 404, { error: 'not_found', message: `Cannot ${method} ${path}` });
+  }
+
+  // ---- mailboxes -----------------------------------------------------------------
+
+  private mailboxRoutes(res: http.ServerResponse, method: string, path: string, body: Record<string, unknown>): void {
+    const forbidden = () => this.json(res, 403, { error: 'insufficient_scope', message: 'This key lacks the admin scope.' });
+    if (path === '/v1/agent/mailboxes' && method === 'GET') {
+      if (this.failMailboxList > 0) {
+        this.failMailboxList--;
+        return this.json(res, 503, { error: 'service_unavailable' });
+      }
+      if (this.mailboxListDenied) return this.json(res, 403, { error: 'insufficient_scope', message: 'This key lacks the read scope.' });
+      // Newest first, a bare array.
+      return this.json(res, 200, this.liveMailboxes().sort((a, b) => b.createdMs - a.createdMs).map((m) => this.mailboxView(m)));
+    }
+    if (path === '/v1/agent/mailboxes' && method === 'POST') {
+      this.mailboxWrites.push({ method, id: null, body });
+      if (this.mailboxWritesDenied) return forbidden();
+      return this.createMailbox(res, body);
+    }
+    const mb = /^\/v1\/agent\/mailboxes\/([^/]+)$/.exec(path);
+    const box = mb ? this.liveMailboxes().find((m) => m.id === mb[1]) : undefined;
+    if (!mb || !box) return this.json(res, 404, { statusCode: 404, message: `Mailbox "${mb?.[1] ?? ''}" not found`, error: 'Not Found' });
+    if (method === 'GET') return this.json(res, 200, this.mailboxView(box));
+    if (method !== 'PATCH') return this.json(res, 404, { error: 'not_found' });
+    this.mailboxWrites.push({ method, id: box.id, body });
+    if (this.mailboxWritesDenied) return forbidden();
+    if (this.renameFails) {
+      this.renameFails = false;
+      return this.json(res, 503, { error: 'service_unavailable' });
+    }
+    if (body.displayName !== undefined) {
+      const name = typeof body.displayName === 'string' ? body.displayName : null;
+      if (name === null || name.length > 100) return this.json(res, 400, { error: 'Bad Request', message: ['displayName must be shorter than or equal to 100 characters'], statusCode: 400 });
+      // On the shared domain an update with a screened display name is refused outright. The answer does not say which word.
+      if (this.onSharedDomain(box) && name.trim() !== box.displayName && screenedDisplayName(name)) {
+        return this.json(res, 400, { statusCode: 400, error: 'Bad Request', message: `Display name "${name.trim()}" is not allowed on the shared domain: it reads as an organisation, brand, official role, or an email address or domain. Custom domains allow any display name.` });
+      }
+    }
+    if (body.status === 'active' && box.status === 'provisioning' && !this.onSharedDomain(box) && !this.domainOwned(this.domainOf(box.address))) {
+      return this.json(res, 400, { statusCode: 400, error: 'Bad Request', message: `Domain "${this.domainOf(box.address)}" must be verified before this mailbox can be activated.` });
+    }
+    if (body.isDefault !== undefined) {
+      if (body.isDefault !== true) return this.json(res, 400, { error: 'invalid_is_default', message: 'isDefault can only be set to true. To change the default, make another mailbox the default.' });
+      if (box.status !== 'active') return this.json(res, 409, { error: 'mailbox_not_active', message: 'Only an active mailbox can be the default.' });
+      for (const o of this.mailboxes) o.chosenDefault = o.id === box.id;
+    }
+    if (typeof body.displayName === 'string') box.displayName = body.displayName;
+    if (body.status === 'active' || body.status === 'paused') box.status = body.status;
+    return this.json(res, 200, this.mailboxView(box));
+  }
+
+  /**
+   * `POST /v1/agent/mailboxes`. The plan's limit counts every mailbox that is not deleted,
+   * whatever its status. A mailbox on the shared domain or on a domain this workspace has
+   * verified starts `active`. On any other domain it starts `provisioning`, and that
+   * includes a domain nobody added anywhere. A screened display name on the shared domain
+   * does not fail the create: the mailbox gets its own local part as its name, and the answer
+   * carries `displayNameWarning`.
+   */
+  private createMailbox(res: http.ServerResponse, body: Record<string, unknown>): void {
+    const address = typeof body.address === 'string' ? body.address : '';
+    const displayName = typeof body.displayName === 'string' ? body.displayName : undefined;
+    if (!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(address)) return this.json(res, 400, { statusCode: 400, error: 'Bad Request', message: ['address must be an email'] });
+    if (displayName !== undefined && displayName.length > 100) return this.json(res, 400, { statusCode: 400, error: 'Bad Request', message: ['displayName must be shorter than or equal to 100 characters'] });
+    if (this.mailboxLimit !== null && this.liveMailboxes().length >= this.mailboxLimit) {
+      return this.json(res, 403, { statusCode: 403, error: 'Forbidden', message: `Mailbox limit reached (${this.mailboxLimit}). Upgrade your plan to create more mailboxes.` });
+    }
+    const conflict = (message: string, extra: Record<string, unknown> = {}) => this.json(res, 409, { statusCode: 409, error: 'Conflict', message, ...extra });
+    const archived = this.mailboxes.find((m) => m.deleted && m.address.toLowerCase() === address.toLowerCase());
+    if (archived) return this.json(res, 409, { error: 'mailbox_archived', message: `"${address}" belongs to a mailbox that was deleted and can still be restored.`, mailboxId: archived.id });
+    if (this.mailboxByAddress(address)) return conflict(`Mailbox "${address}" already exists for this tenant`);
+    const domain = this.domainOf(address);
+    const local = address.slice(0, address.lastIndexOf('@'));
+    let status: FakeMailbox['status'] = 'provisioning';
+    let name: string | null = displayName ?? null;
+    let warning: string | undefined;
+    if (domain === this.sharedDomain) {
+      if (!/^[a-z0-9]+(?:[.-][a-z0-9]+)*$/.test(local)) return this.json(res, 400, { statusCode: 400, error: 'Bad Request', message: 'Shared-domain addresses must be lowercase letters, digits, dots and hyphens.' });
+      if (RESERVED_LOCAL_PARTS.includes(local)) return conflict(`"${local}" is reserved and cannot be used`);
+      if (this.takenElsewhere.has(address)) return conflict(`"${address}" is already in use on the shared domain`);
+      status = 'active';
+      const trimmed = displayName?.trim();
+      if (trimmed && screenedDisplayName(trimmed)) {
+        name = local;
+        warning = `Display name "${trimmed}" is not allowed on the shared domain, so this mailbox uses "${local}" instead. Custom domains allow any display name.`;
+      }
+    } else {
+      if (this.domainsVerifiedElsewhere.has(domain)) return conflict(`"${domain}" is not available for your account.`);
+      status = this.domainOwned(domain) ? 'active' : 'provisioning';
+    }
+    const m = this.seedMailbox({ address, displayName: name, status });
+    this.json(res, 201, { ...this.mailboxView(m), ...(warning ? { displayNameWarning: warning } : {}) });
   }
 
   // ---- lists ---------------------------------------------------------------------
@@ -799,6 +1035,17 @@ export class FakeMolted {
       this.journeys.set(j.id, j);
       return this.json(res, 201, { id: j.id });
     }
+    const stepPath = /^\/v1\/journeys\/([^/]+)\/steps\/([^/]+)$/.exec(path);
+    if (stepPath && method === 'PATCH') {
+      const owner = this.journeys.get(stepPath[1]!);
+      const step = owner?.steps.find((x) => x.id === stepPath[2]);
+      if (!owner || !step) return this.json(res, 404, { message: 'Journey not found', error: 'Not Found', statusCode: 404 });
+      if (owner.status === 'active') return this.json(res, 400, { message: 'Cannot modify steps on an active journey', error: 'Bad Request', statusCode: 400 });
+      // A config in the body replaces the stored one whole. It is not merged, and it is not checked against the mailboxes.
+      if (body.config && typeof body.config === 'object') step.config = body.config as Record<string, unknown>;
+      if (typeof body.stepOrder === 'number') step.stepOrder = body.stepOrder;
+      return this.json(res, 200, { updated: true });
+    }
     const m = /^\/v1\/journeys\/([^/]+)(?:\/(steps))?$/.exec(path);
     const j = m ? this.journeys.get(m[1]!) : undefined;
     if (m && !m[2] && method === 'GET') {
@@ -871,7 +1118,8 @@ export class FakeMolted {
       {
         id: 'credentials', status: 'done', owner: 'agent',
         why: `This key works for workspace ${this.tenantId} with access to every mailbox.`,
-        details: { tenantId: this.tenantId, scopes: ['admin'], mailboxAccess: 'all', mailboxes: [{ id: this.mailboxId, address: this.mailboxAddress, status: 'active' }] },
+        // Oldest first.
+        details: { tenantId: this.tenantId, scopes: ['admin'], mailboxAccess: 'all', mailboxes: this.liveMailboxes().sort((a, b) => a.createdMs - b.createdMs).map((m) => ({ id: m.id, address: m.address, status: m.status })) },
       },
       blocked
         ? { id: 'plan', status: 'blocked', owner: 'human', why: 'Sends are blocked: the workspace is still on the trial plan and no plan has been activated.', request: loginReq, details: { plan: 'trial', sendsBlocked: true, blockReason: blocked, freePlanAvailable: true } }
@@ -879,7 +1127,7 @@ export class FakeMolted {
       holdsBlocked
         ? { id: 'holds', status: 'blocked', owner: 'agent', why: 'The daily send quota is used up. It resets on its own.', details: { blockReason: 'daily_limit_exceeded' } }
         : { id: 'holds', status: 'done', owner: 'agent', why: 'Nothing holds sends: the account is not paused and quota is left.' },
-      { id: 'mailbox', status: 'done', owner: 'agent', why: `Sends go out from ${this.mailboxAddress}.` },
+      { id: 'mailbox', status: 'done', owner: 'agent', why: `Sends go out from ${this.defaultMailbox()?.address ?? 'no mailbox'}.` },
       { id: 'sending_domain', status: 'optional', owner: 'agent', why: 'The shared domain works for a first send.' },
       { id: 'policy', status: 'done', owner: 'agent', why: 'Policy lets a first send go straight out (autonomy level 3).' },
       this.queued().length > 0
@@ -958,10 +1206,12 @@ export class FakeMolted {
       thread = this.threads.get(threadIdIn) ?? null;
       if (!thread || thread.held) return this.json(res, 404, { statusCode: 404, message: `Thread "${threadIdIn}" not found` });
       if (mailboxIn && mailboxIn !== thread.mailboxId) return this.json(res, 400, { error: 'thread_mailbox_mismatch' });
-    } else if (mailboxIn && mailboxIn !== this.mailboxId) {
+    } else if (mailboxIn && !this.liveMailboxes().some((m) => m.id === mailboxIn)) {
       return this.json(res, 403, { error: 'mailbox_scope_denied' });
     }
-    const mailboxId = thread?.mailboxId ?? mailboxIn ?? this.mailboxId;
+    // A thread decides its mailbox. Else the one the caller names. Else the workspace default.
+    const mailboxId = thread?.mailboxId ?? mailboxIn ?? this.defaultMailbox()?.id ?? this.mailboxId;
+    const sender = this.mailboxes.find((m) => m.id === mailboxId)!;
 
     // Same dedupeKey as ANY earlier request, blocked ones included: duplicate.
     const earlier = this.sends.find((s) => s.dedupeKey === dedupeKey);
@@ -972,7 +1222,7 @@ export class FakeMolted {
     const requestId = randomUUID();
     const record = (status: 'queued' | 'blocked', reason?: string): FakeSend => {
       const s: FakeSend = {
-        requestId, dedupeKey, templateId, recipientEmail, mailboxId, threadId: thread?.id ?? null, status, reason, at: this.now(), payload,
+        requestId, dedupeKey, templateId, recipientEmail, mailboxId, fromEmail: sender.address, fromName: this.senderName(sender), threadId: thread?.id ?? null, status, reason, at: this.now(), payload,
         ...(body.headers && typeof body.headers === 'object' ? { headers: body.headers as Record<string, string> } : {}),
       };
       this.sends.push(s);
@@ -981,7 +1231,9 @@ export class FakeMolted {
     const blocked = (reason: string) => this.json(res, 200, { requestId, status: 'blocked', reason, policyTrace: { decision: { allow: false, reason }, auditEvents: [] } });
 
     // Billing and quota pre-checks: a blocked row, never projected into a thread.
-    const early = this.sendsBlocked() ?? (this.freeSendsPaused ? 'free_sends_paused' : null);
+    // A mailbox that is not active, or whose domain this workspace has not verified, never sends,
+    // and the send does not fall back to another mailbox.
+    const early = this.sendsBlocked() ?? (this.freeSendsPaused ? 'free_sends_paused' : null) ?? this.mailboxBlock(sender);
     if (early) {
       record('blocked', early);
       return blocked(early);
@@ -1019,7 +1271,7 @@ export class FakeMolted {
       // A blocked threadless send gets a thread of its own to show the block in.
       // A blocked threadId send is not written into its conversation.
       if (!thread) {
-        const t = this.newThread(recipientEmail, subject, { queue: 'blocked_by_policy', block_reason: reason });
+        const t = this.newThread(recipientEmail, subject, { queue: 'blocked_by_policy', block_reason: reason }, mailboxId);
         this.pushOutbound(t, s, subject, text, html);
       }
       return blocked(reason);
@@ -1040,7 +1292,7 @@ export class FakeMolted {
     s.listUnsubscribe = carries;
     if (!this.skipProjection) {
       // Each threadless send starts its own thread. A threadId send goes into that thread.
-      const t = thread ?? this.newThread(recipientEmail, subject);
+      const t = thread ?? this.newThread(recipientEmail, subject, {}, mailboxId);
       this.pushOutbound(t, s, subject, text, html);
       if (thread) t.status = 'waiting';
     }
@@ -1066,7 +1318,7 @@ export class FakeMolted {
   private pushOutbound(t: FakeThread, s: FakeSend, subject: string | null, text: string | null, html: string | null): void {
     const at = new Date(this.now()).toISOString();
     t.messages.push({
-      id: randomUUID(), threadId: t.id, direction: 'outbound', fromEmail: this.mailboxAddress, toEmail: s.recipientEmail,
+      id: randomUUID(), threadId: t.id, direction: 'outbound', fromEmail: s.fromEmail, toEmail: s.recipientEmail,
       subject, bodyText: text, bodyHtml: html,
       messageIdHeader: s.status === 'queued' ? `<${s.requestId}@agent.molted.email>` : null,
       createdAt: at, flags: [], injectionRisk: null, ...(s.headers ? { headers: s.headers } : {}),
