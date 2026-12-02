@@ -2481,3 +2481,27 @@ check types (TCP, DNS, TLS expiry, JSON assertions), several recipients, SSE
 instead of polling for replies. Not part of subscribers: per-component subscriptions, digest
 emails, RSS or webhooks, a confirm page of the pinger's own. Charts of response time and scheduled
 maintenance are not part of it.
+
+## A busy database, and a report whatever happens
+
+Found by a failing CI run on 2026-12-02. `doctor`, started while the monitor
+was creating its database, printed nothing and exited 1. About one run in a
+hundred did this on a fast machine.
+
+Two rules follow.
+
+- **Opening the database waits.** The wait for a busy database is set before
+  the journal mode is switched and the tables are created, and the whole
+  start is tried again for up to ten seconds when SQLite answers "locked"
+  at once. How it was driven to fail: a test holds a new database
+  exclusively for 700 milliseconds while a second process opens it. Before
+  the fix the second process failed. What has no branch: a database that
+  stays locked for more than ten seconds still fails, by design. What share
+  of cases it runs on: every open, in every command. What would invalidate
+  it: a file system where SQLite's locks do not work (some network mounts).
+- **`setup` and `doctor` always print a report.** Any fault that is not
+  handled further in ends as a JSON report with one `internal` step in
+  `error`, `ready: false` and a non-zero exit code. The fault's text is
+  never printed, only its class and code, because an unknown error can
+  carry a URL or a header. A test gives both commands a file that is not a
+  database. Not covered: a process killed from outside prints nothing.
